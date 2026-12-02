@@ -77,8 +77,11 @@ def _to_rgb(im: Image.Image) -> Image.Image:
 
 def convert(tiff: Path, jpg: Path) -> None:
     with Image.open(tiff) as im:
-        if getattr(im, "n_frames", 1) > 1:
-            raise ValueError(f"multi-page TIFF ({im.n_frames} pages) is not supported")
+        for page in range(1, getattr(im, "n_frames", 1)):
+            im.seek(page)
+            if not im.tag_v2.get(254, 0) & 1:  # NewSubfileType bit 0: reduced-resolution preview of page 1
+                raise ValueError(f"multi-page TIFF (page {page + 1} is a separate image) is not supported")
+        im.seek(0)
         im.load()
         _to_rgb(im).save(jpg, "JPEG", quality=95, subsampling=0)
 
@@ -115,6 +118,12 @@ def _read(path: Path, exiftool: str) -> dict:
     return {k: v for k, v in json.loads(out)[0].items() if k not in IGNORED_KEYS}
 
 
+def _cut_by_iptc_limit(key: str, src: object, dst: object) -> bool:
+    """IPTC fields have a maximum length (OriginatingProgram: 32), so ExifTool writes a shortened start of the text."""
+    return (key.startswith("IPTC:") and isinstance(src, str) and isinstance(dst, str)
+            and 0 < len(dst) < len(src) and src.startswith(dst))
+
+
 def verify(tiff: Path, jpg: Path, exiftool: str) -> None:
     try:
         with Image.open(tiff) as a, Image.open(jpg) as b:
@@ -130,7 +139,7 @@ def verify(tiff: Path, jpg: Path, exiftool: str) -> None:
     for key, value in src.items():
         if not (key.startswith(("IPTC:", "XMP")) or key in EXIF_TEXT_KEYS) or value in (None, ""):
             continue
-        if dst.get(key) != value:
+        if dst.get(key) != value and not _cut_by_iptc_limit(key, value, dst.get(key)):
             raise ValueError(f"{key} differs: TIFF {value!r}, JPEG {dst.get(key)!r}")
 
 

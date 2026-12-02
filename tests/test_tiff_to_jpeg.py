@@ -273,3 +273,39 @@ def test_grey_alpha_goes_on_white(tmp_path):
     t2j.convert(tif, jpg)
     with Image.open(jpg) as im:
         assert im.getpixel((1, 1))[0] > 250
+
+
+# ---- Real-library findings
+def test_multipage_with_reduced_resolution_preview_converts_page_one(tmp_path):
+    tif = tmp_path / "p.tif"
+    big, small = Image.new("RGB", (40, 30), "red"), Image.new("RGB", (20, 15), "blue")
+    big.save(tif, save_all=True, append_images=[small], tiffinfo={254: 1})  # NewSubfileType: reduced
+    jpg = tmp_path / "p.jpg"
+    t2j.convert(tif, jpg)
+    with Image.open(jpg) as im:
+        assert im.size == (40, 30)
+
+
+def _verify_with(monkeypatch, tmp_path, src, dst):
+    tif, jpg = make_tiff(tmp_path / "a.tif", meta=False), tmp_path / "a.jpg"
+    t2j.convert(tif, jpg)
+    monkeypatch.setattr(t2j, "_read", lambda path, exe: src if path == tif else dst)
+    t2j.verify(tif, jpg, "exiftool")
+
+
+LONG = "Microsoft Windows Photo Viewer 10.0.22621.1"  # IPTC OriginatingProgram holds only 32 characters
+
+
+def test_iptc_value_cut_by_the_format_limit_passes_verify(monkeypatch, tmp_path):
+    _verify_with(monkeypatch, tmp_path, {"IPTC:OriginatingProgram": LONG}, {"IPTC:OriginatingProgram": LONG[:32]})
+
+
+@pytest.mark.parametrize("dst", [{}, {"IPTC:OriginatingProgram": ""}, {"IPTC:OriginatingProgram": "Other program"}])
+def test_iptc_value_missing_or_different_still_fails(monkeypatch, tmp_path, dst):
+    with pytest.raises(ValueError, match="OriginatingProgram"):
+        _verify_with(monkeypatch, tmp_path, {"IPTC:OriginatingProgram": LONG}, dst)
+
+
+def test_xmp_value_cut_still_fails(monkeypatch, tmp_path):
+    with pytest.raises(ValueError, match="Subject"):
+        _verify_with(monkeypatch, tmp_path, {"XMP-dc:Subject": LONG}, {"XMP-dc:Subject": LONG[:32]})
