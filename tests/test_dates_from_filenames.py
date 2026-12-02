@@ -210,3 +210,44 @@ def test_iptc_scan_date_is_not_an_existing_exif_date(tmp_path, monkeypatch):
     assert dff.read_dates([p], dff.require_exiftool())[p] is None  # exiftool's derived Composite date is ignored
     assert dff.main(["--root", str(tmp_path / "root")]) == 0
     assert dates(p)[p] == "1980:01:01 12:00:00"
+
+
+# ---- Immich
+def test_immich_path_and_iso():
+    root = Path("D:/Foto DB")
+    assert dff.immich_path(root / "Deni" / "a b" / "x.jpg", root, "/mnt/photos") == "/mnt/photos/Deni/a b/x.jpg"
+    assert dff.immich_iso("1909:05:01 12:00:00") == "1909-05-01T12:00:00.000Z"
+
+
+def _immich_client(assets, puts):
+    import httpx
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        if request.method == "POST":
+            items = [{"id": i, "originalPath": p} for p, i in assets.items() if p == body["originalPath"]]
+            return httpx.Response(200, json={"assets": {"items": items}})
+        puts.append((request.url.path, body))
+        return httpx.Response(200, json={})
+
+    return httpx.Client(base_url="http://immich", transport=httpx.MockTransport(handler))
+
+
+def test_immich_set_date_updates_only_the_date():
+    puts = []
+    client = _immich_client({"/p/1909_05_00-a.jpg": "id1"}, puts)
+    assert dff.immich_set_date(client, "/p/1909_05_00-a.jpg", "1909:05:01 12:00:00") is True
+    assert puts == [("/api/assets/id1", {"dateTimeOriginal": "1909-05-01T12:00:00.000Z"})]
+
+
+def test_immich_set_date_unknown_asset_sends_no_update():
+    puts = []
+    client = _immich_client({}, puts)
+    assert dff.immich_set_date(client, "/p/none.jpg", "1909:05:01 12:00:00") is False
+    assert puts == []
+
+
+def test_immich_url_requires_root_and_key(monkeypatch):
+    monkeypatch.delenv("IMMICH_API_KEY", raising=False)
+    with pytest.raises(SystemExit):
+        dff.main(["--immich-url", "http://x", "--immich-root", "/p"])

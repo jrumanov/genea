@@ -8,6 +8,12 @@ DateTimeOriginal keep it unless --overwrite is given.
     uv run python scripts/dates_from_filenames.py --dry-run
     uv run python scripts/dates_from_filenames.py
     uv run python scripts/dates_from_filenames.py --workers 4
+
+With --immich-url the date each file holds (written now or already there) is also set in Immich, only the
+date of the asset, through its API. The API key is read from the IMMICH_API_KEY environment variable and
+--immich-root is the folder that --root is on the server (Immich finds assets by their server-side path):
+
+    uv run python scripts/dates_from_filenames.py --immich-url http://server:2283 --immich-root /mnt/photos
 """
 
 from __future__ import annotations
@@ -21,7 +27,9 @@ import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+import httpx
 
 from genea.exiftool import ExifToolError, run_exiftool
 
@@ -128,6 +136,67 @@ def write_dates(items: list[tuple[Path, str]], exiftool: str, workers: int = 1) 
     return result
 
 
+class ImmichError(RuntimeError):
+    """Immich refused a request or could not be reached."""
+
+
+def immich_path(path: Path, root: Path, server_root: str) -> str:
+    """Path of a local file as Immich knows it, with server_root standing in for root."""
+    return str(PurePosixPath(server_root) / PurePosixPath(*path.relative_to(root).parts))
+
+
+def immich_iso(value: str) -> str:
+    """EXIF "YYYY:MM:DD HH:MM:SS" as the ISO timestamp Immich takes."""
+    return f"{value[0:4]}-{value[5:7]}-{value[8:10]}T{value[11:19]}.000Z"
+
+
+def immich_set_date(client: httpx.Client, server_path: str, value: str) -> bool:
+    """Set dateTimeOriginal of the asset stored at server_path. False when Immich has no such asset."""
+    try:
+        found = client.post("/api/search/metadata", json={"originalPath": server_path, "size": 10})
+        found.raise_for_status()
+        items = found.json().get("assets", {}).get("items", [])
+        match = next((a for a in items if a.get("originalPath") == server_path), None)
+        if match is None:
+            return False
+        done = client.put(f"/api/assets/{match['id']}", json={"dateTimeOriginal": immich_iso(value)})
+        done.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise ImmichError(str(exc)) from exc
+    return True
+
+
+def push_to_immich(dates: dict[Path, str], root: Path, server_root: str, url: str, key: str,
+                   workers: int, dry_run: bool) -> tuple[int, int, int]:
+    """Set the date of every file in Immich. Returns (updated, not found in Immich, failed)."""
+    updated = missing = failed = 0
+    if dry_run:
+        for path, value in dates.items():
+            log.info("would set Immich date to %s: %s", value, immich_path(path, root, server_root))
+        return len(dates), 0, 0
+    with httpx.Client(base_url=url.rstrip("/"), headers={"x-api-key": key}, timeout=60) as client:
+        def one(item: tuple[Path, str]) -> tuple[Path, bool | Exception]:
+            path, value = item
+            try:
+                return path, immich_set_date(client, immich_path(path, root, server_root), value)
+            except ImmichError as exc:
+                return path, exc
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for n, (path, outcome) in enumerate(pool.map(one, dates.items()), 1):
+                if outcome is True:
+                    updated += 1
+                elif outcome is False:
+                    missing += 1
+                    log.warning("not found in Immich: %s", immich_path(path, root, server_root))
+                else:
+                    failed += 1
+                    log.error("Immich FAILED %s: %s", path, outcome)
+                if n % 200 == 0:
+                    log.info("immich: %d/%d files", n, len(dates))
+    return updated, missing, failed
+
+
 def differs_from_name(existing: str, name: str) -> bool:
     """True when the existing date disagrees with the known parts of the filename date (00 = unknown)."""
     m = PREFIX.match(name)
@@ -141,8 +210,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="list what would happen, change nothing")
     p.add_argument("--overwrite", action="store_true", help="also replace a DateTimeOriginal the file already has")
     p.add_argument("--workers", type=int, default=WORKERS, help=f"parallel ExifTool processes (default {WORKERS})")
+    p.add_argument("--immich-url", help="also set the date of each file in Immich through its API (key in IMMICH_API_KEY)")
+    p.add_argument("--immich-root", help="folder that --root is on the Immich server, e.g. /mnt/photos")
     args = p.parse_args(argv)
     args.workers = max(1, args.workers)
+    immich_key = os.environ.get("IMMICH_API_KEY", "")
+    if args.immich_url and not (args.immich_root and (immich_key or args.dry_run)):
+        p.error("--immich-url needs --immich-root and the IMMICH_API_KEY environment variable")
 
     logfile = Path.cwd() / f"dates_from_filenames_{datetime.now():%Y%m%d_%H%M%S}.log"
     logging.basicConfig(
@@ -170,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
 
     existing = read_dates([p for p, _ in wanted], exiftool, args.workers, "read existing dates")
     to_write: list[tuple[Path, str]] = []
+    file_dates: dict[Path, str] = {}  # the date each file holds once this run is done
     kept = differ = 0
     for path, value in wanted:
         have = existing[path]
@@ -177,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             to_write.append((path, value))
             continue
         kept += 1
+        file_dates[path] = have
         if differs_from_name(have, path.name):
             differ += 1
             log.info("kept existing %s, differs from the filename (%s): %s", have, value[:10], path)
@@ -184,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     updated = failed = 0
     if args.dry_run:
         updated = len(to_write)
+        file_dates.update(to_write)
         for path, value in to_write:
             log.info("would update to %s: %s", value, path)
     else:
@@ -191,12 +268,18 @@ def main(argv: list[str] | None = None) -> int:
         for path, error in write_dates(to_write, exiftool, args.workers).items():
             if error is None:
                 updated += 1
+                file_dates[path] = values[path]
                 log.info("updated to %s: %s", values[path], path)
             else:
                 failed += 1
                 log.error("FAILED %s: %s", path, error)
     log.info("updated %d, kept existing %d (%d differ from the filename date), no prefix %d, invalid %d, failed %d (log: %s)",
              updated, kept, differ, no_prefix, invalid, failed, logfile)
+    if args.immich_url:
+        done, missing, immich_failed = push_to_immich(file_dates, args.root, args.immich_root, args.immich_url,
+                                                      immich_key, args.workers, args.dry_run)
+        log.info("immich: set %d%s, not found %d, failed %d", done, " (dry run)" if args.dry_run else "", missing, immich_failed)
+        failed += immich_failed
     return 1 if failed else 0
 
 
