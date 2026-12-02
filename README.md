@@ -358,7 +358,7 @@ and impossible dates (month 13, 31 June) are skipped and counted. A file that al
 ```
 uv run python scripts/dates_from_filenames.py --dry-run
 uv run python scripts/dates_from_filenames.py                      # D:\Foto DB
-uv run python scripts/dates_from_filenames.py --root "D:\Foto DB\Jakub photos scanned"
+uv run python scripts/dates_from_filenames.py --root "D:\Foto DB\Jakub\01 photos scanned"
 uv run python scripts/dates_from_filenames.py --overwrite          # also replace existing dates
 ```
 
