@@ -4,7 +4,7 @@ The JPEG is written next to the TIFF. After it has been verified (opens, same si
 face regions intact) the TIFF is moved to --dest, keeping its path relative to --root.
 
     uv run python scripts/tiff_to_jpeg.py --dry-run
-    uv run python scripts/tiff_to_jpeg.py
+    uv run python scripts/tiff_to_jpeg.py --workers 4
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -168,11 +169,37 @@ def process(tiff: Path, root: Path, dest: Path, exiftool: str, dry_run: bool) ->
     return "converted"
 
 
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def group_by_name(tiffs: list[Path]) -> list[list[Path]]:
+    """Files that would write the same JPEG (a.tif and a.tiff) form one group, so they never run at the same time."""
+    groups: dict[tuple[Path, str], list[Path]] = {}
+    for tiff in tiffs:
+        groups.setdefault((tiff.parent, tiff.stem.lower()), []).append(tiff)
+    return list(groups.values())
+
+
+def run_group(group: list[Path], root: Path, dest: Path, exiftool: str, dry_run: bool) -> list[tuple[Path, str | Exception]]:
+    results: list[tuple[Path, str | Exception]] = []
+    for tiff in group:
+        try:
+            results.append((tiff, process(tiff, root, dest, exiftool, dry_run)))
+        except Exception as exc:  # one bad file must not stop the batch
+            results.append((tiff, exc))
+    return results
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     p.add_argument("--dest", type=Path, default=DEFAULT_DEST, help="where the TIFF originals are moved")
     p.add_argument("--dry-run", action="store_true", help="list what would happen, change nothing")
+    p.add_argument("--workers", type=positive_int, default=1, help="files converted in parallel (default 1)")
     args = p.parse_args(argv)
 
     logfile = Path.cwd() / f"tiff_to_jpeg_{datetime.now():%Y%m%d_%H%M%S}.log"
@@ -185,23 +212,32 @@ def main(argv: list[str] | None = None) -> int:
     root, dest = args.root, args.dest
     exclude = dest if dest.resolve().is_relative_to(root.resolve()) else None
     tiffs = find_tiffs(root, exclude)
-    log.info("%d TIFF files under %s%s", len(tiffs), root, " (dry run)" if args.dry_run else "")
+    log.info("%d TIFF files under %s%s, %d worker(s)", len(tiffs), root, " (dry run)" if args.dry_run else "", args.workers)
 
     counts = {"converted": 0, "skipped": 0, "failed": 0}
-    for tiff in tiffs:
-        try:
-            result = process(tiff, root, dest, exiftool, args.dry_run)
-            counts[result] += 1
-            if result == "skipped":
-                log.warning("skipped (a .jpg already exists, the TIFF stays in place): %s", tiff)
-            else:
-                log.info("%s: %s", result, tiff)
-        except Exception as exc:  # one bad file must not stop the batch
-            counts["failed"] += 1
-            log.error("FAILED %s: %s", tiff, exc)
+    interrupted = False
+    pool = ThreadPoolExecutor(max_workers=args.workers)
+    try:
+        futures = [pool.submit(run_group, g, root, dest, exiftool, args.dry_run) for g in group_by_name(tiffs)]
+        for future in as_completed(futures):  # counting and logging happen only in this thread
+            for tiff, result in future.result():
+                if isinstance(result, Exception):
+                    counts["failed"] += 1
+                    log.error("FAILED %s: %s", tiff, result)
+                    continue
+                counts[result] += 1
+                if result == "skipped":
+                    log.warning("skipped (a .jpg already exists, the TIFF stays in place): %s", tiff)
+                else:
+                    log.info("%s: %s", result, tiff)
+    except KeyboardInterrupt:
+        interrupted = True
+        log.warning("interrupted: finishing the files in progress, the rest stay untouched")
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     log.info("converted %d, skipped %d, failed %d (log: %s)",
              counts["converted"], counts["skipped"], counts["failed"], logfile)
-    return 1 if counts["failed"] else 0
+    return 1 if counts["failed"] or interrupted else 0
 
 
 if __name__ == "__main__":
