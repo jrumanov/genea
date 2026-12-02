@@ -328,6 +328,23 @@ to extract it with the `extract-generic-document` skill. It reads the page image
 writes `<pdf name>.md` beside the PDF, one `### Page N` section per page, flagged `Review status: NOT REVIEWED`.
 `genea status` stops listing the PDF as a problem as soon as the `.md` exists; the text becomes searchable after the next `genea index`.
 
+## Converting TIFF scans to JPEG
+
+`scripts/tiff_to_jpeg.py` converts every TIFF under the Photo DB (recursively) to a JPEG next to it
+(quality 95, same pixel size) and copies all metadata with ExifTool: EXIF, IPTC, XMP face regions, tags,
+descriptions/captions and the ICC profile. Each JPEG is checked before its TIFF is moved to a mirror tree
+that keeps the same relative folders; on any problem the TIFF stays where it is.
+
+```
+uv run python scripts/tiff_to_jpeg.py --dry-run     # list what would happen
+uv run python scripts/tiff_to_jpeg.py               # D:\Foto DB -> D:\Foto DB TIFF originals
+uv run python scripts/tiff_to_jpeg.py --root <folder> --dest <folder>
+```
+
+A log file `tiff_to_jpeg_<time>.log` is written to the current folder. Files that already have a `.jpg`
+are skipped, and an existing file in the destination is never overwritten. Afterwards rebuild the index
+(`genea index`), because the TIFF paths it knows have moved.
+
 ## Privacy
 
 With an `ollama:` model, nothing leaves your computer. With a cloud model, your questions and the
