@@ -18,7 +18,7 @@ import shutil
 from datetime import date
 from pathlib import Path
 
-from genea.exiftool import run_exiftool
+from genea.exiftool import ExifToolError, run_exiftool
 
 DEFAULT_ROOT = Path(r"D:\Foto DB")
 JPEG_SUFFIXES = {".jpg", ".jpeg"}
@@ -69,4 +69,38 @@ def read_dates(paths: list[Path], exiftool: str) -> dict[Path, str | None]:
         for row in json.loads(out):
             value = str(row.get("DateTimeOriginal") or "").strip()
             result[Path(row["SourceFile"])] = value or None
+    return result
+
+
+def _write_one(path: Path, value: str, exiftool: str) -> None:
+    run_exiftool(["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path)], exiftool)
+
+
+def write_dates(items: list[tuple[Path, str]], exiftool: str) -> dict[Path, Exception | None]:
+    """Write each file's own value in batches, read every value back, retry misses one by one.
+
+    Returns None for a file that now holds the value, otherwise the exception that explains why not.
+    """
+    result: dict[Path, Exception | None] = {p: None for p, _ in items}
+    for i in range(0, len(items), CHUNK):
+        chunk = items[i:i + CHUNK]
+        args: list[str] = []
+        for path, value in chunk:
+            args += ["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path), "-execute"]
+        try:
+            run_exiftool(args, exiftool, timeout=600)
+        except ExifToolError:
+            pass  # the read-back below finds out which files did not get their date
+        got = read_dates([p for p, _ in chunk], exiftool)
+        for path, value in chunk:
+            if got.get(path) == value:
+                continue
+            try:
+                _write_one(path, value, exiftool)
+                now = read_dates([path], exiftool)[path]
+            except ExifToolError as exc:
+                result[path] = exc
+                continue
+            if now != value:
+                result[path] = ValueError(f"DateTimeOriginal is {now!r} after writing, expected {value!r}")
     return result

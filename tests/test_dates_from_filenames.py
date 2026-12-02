@@ -80,3 +80,45 @@ def test_require_exiftool_missing(monkeypatch):
     monkeypatch.setattr(dff.shutil, "which", lambda _: None)
     with pytest.raises(SystemExit):
         dff.require_exiftool()
+
+
+# ---- Task 3
+@needs_exiftool
+def test_write_dates_sets_value_and_keeps_mtime(tmp_path):
+    p = make_jpeg(tmp_path / "a.jpg")
+    os.utime(p, (1_000_000_000, 1_000_000_000))
+    exe = dff.require_exiftool()
+    assert dff.write_dates([(p, "1968:01:01 12:00:00")], exe) == {p: None}
+    assert dff.read_dates([p], exe)[p] == "1968:01:01 12:00:00"
+    assert abs(p.stat().st_mtime - 1_000_000_000) < 1
+
+
+@needs_exiftool
+def test_write_dates_non_ascii_name_and_uppercase_extension(tmp_path):
+    p = make_jpeg(tmp_path / "Šťastná ľúbica.JPG")
+    exe = dff.require_exiftool()
+    assert dff.write_dates([(p, "1915:02:01 12:00:00")], exe) == {p: None}
+    assert dff.read_dates([p], exe)[p] == "1915:02:01 12:00:00"
+
+
+@needs_exiftool
+def test_one_bad_file_fails_alone(tmp_path):
+    good1, good2 = make_jpeg(tmp_path / "g1.jpg"), make_jpeg(tmp_path / "g2.jpg")
+    bad = tmp_path / "bad.jpg"
+    bad.write_text("this is not a jpeg")
+    exe = dff.require_exiftool()
+    result = dff.write_dates([(good1, "1950:01:01 12:00:00"), (bad, "1951:01:01 12:00:00"),
+                              (good2, "1952:01:01 12:00:00")], exe)
+    assert result[good1] is None and result[good2] is None
+    assert isinstance(result[bad], Exception)
+    assert dff.read_dates([good1, good2], exe) == {good1: "1950:01:01 12:00:00", good2: "1952:01:01 12:00:00"}
+
+
+@needs_exiftool
+def test_write_dates_more_than_one_batch(tmp_path):
+    paths = [make_jpeg(tmp_path / f"f{i}.jpg") for i in range(250)]
+    exe = dff.require_exiftool()
+    result = dff.write_dates([(p, f"19{i % 90 + 10}:03:04 12:00:00") for i, p in enumerate(paths)], exe)
+    assert all(v is None for v in result.values())
+    got = dff.read_dates(paths, exe)
+    assert got[paths[0]] == "1910:03:04 12:00:00" and got[paths[249]] == "1979:03:04 12:00:00"
