@@ -25,13 +25,10 @@ from genea.exiftool import ExifToolError, run_exiftool
 DEFAULT_ROOT = Path(r"D:\Foto DB")
 DEFAULT_DEST = Path(r"D:\Foto DB TIFF originals")
 TIFF_SUFFIXES = {".tif", ".tiff"}
-# (exiftool tag to request, key in the JSON output)
-TEXT_FIELDS = [
-    ("EXIF:ImageDescription", "ImageDescription"),
-    ("IPTC:Caption-Abstract", "Caption-Abstract"),
-    ("XMP-dc:Description", "Description"),
-]
-REGION_FIELD = ("XMP-mwg-rs:RegionInfo", "RegionInfo")
+# Metadata that verify() compares: every IPTC and XMP tag plus these EXIF text tags (read with -G1 group names).
+EXIF_TEXT_KEYS = {"IFD0:ImageDescription", "ExifIFD:UserComment"}
+# Written by ExifTool itself or describing the container, so they legitimately differ.
+IGNORED_KEYS = {"IPTC:CodedCharacterSet", "XMP-x:XMPToolkit", "SourceFile"}
 
 log = logging.getLogger("tiff_to_jpeg")
 
@@ -70,15 +67,18 @@ def _to_rgb(im: Image.Image) -> Image.Image:
             return ImageCms.profileToProfile(im, src, ImageCms.createProfile("sRGB"), outputMode="RGB")
         except ImageCms.PyCMSError:
             pass
-    if im.mode == "RGBA":
+    if im.mode in ("RGBA", "LA", "PA"):
+        rgba = im.convert("RGBA")
         background = Image.new("RGB", im.size, "white")
-        background.paste(im, mask=im.getchannel("A"))
+        background.paste(rgba, mask=rgba.getchannel("A"))
         return background
     return im.convert("RGB")
 
 
 def convert(tiff: Path, jpg: Path) -> None:
     with Image.open(tiff) as im:
+        if getattr(im, "n_frames", 1) > 1:
+            raise ValueError(f"multi-page TIFF ({im.n_frames} pages) is not supported")
         im.load()
         _to_rgb(im).save(jpg, "JPEG", quality=95, subsampling=0)
 
@@ -88,8 +88,15 @@ def _was_cmyk(tiff: Path) -> bool:
         return im.mode == "CMYK"
 
 
+def _has_iptc(tiff: Path, exiftool: str) -> bool:
+    out = run_exiftool(["-json", "-G1", "-IPTC:all", str(tiff)], exiftool)
+    return any(k.startswith("IPTC:") and k != "IPTC:CodedCharacterSet" for k in json.loads(out)[0])
+
+
 def copy_metadata(tiff: Path, jpg: Path, exiftool: str) -> None:
     args = ["-overwrite_original", "-tagsFromFile", str(tiff), "-all:all", "-icc_profile"]
+    if _has_iptc(tiff, exiftool):  # store IPTC as UTF-8: Slovak/Czech letters outside Latin-1 survive
+        args.append("-IPTC:CodedCharacterSet=UTF8")
     if _was_cmyk(tiff):  # pixels were converted to RGB, a CMYK profile would be wrong
         args.append("-ICC_Profile:all=")
     args.append(str(jpg))
@@ -100,9 +107,12 @@ def copy_metadata(tiff: Path, jpg: Path, exiftool: str) -> None:
 
 
 def _read(path: Path, exiftool: str) -> dict:
-    tags = [t for t, _ in TEXT_FIELDS] + [REGION_FIELD[0]]
-    out = run_exiftool(["-json", "-struct", "-charset", "utf8", *[f"-{t}" for t in tags], str(path)], exiftool)
-    return json.loads(out)[0]
+    out = run_exiftool(
+        ["-json", "-G1", "-struct", "-charset", "utf8", "-IFD0:ImageDescription", "-ExifIFD:UserComment",
+         "-IPTC:all", "-XMP:all", str(path)],
+        exiftool,
+    )
+    return {k: v for k, v in json.loads(out)[0].items() if k not in IGNORED_KEYS}
 
 
 def verify(tiff: Path, jpg: Path, exiftool: str) -> None:
@@ -117,15 +127,16 @@ def verify(tiff: Path, jpg: Path, exiftool: str) -> None:
         src, dst = _read(tiff, exiftool), _read(jpg, exiftool)
     except ExifToolError as exc:
         raise ValueError(f"cannot read metadata: {exc}") from exc
-    for tag, key in TEXT_FIELDS:
-        if src.get(key) not in (None, "") and src.get(key) != dst.get(key):
-            raise ValueError(f"{tag} differs: TIFF {src.get(key)!r}, JPEG {dst.get(key)!r}")
-    if src.get(REGION_FIELD[1]) and not dst.get(REGION_FIELD[1]):
-        raise ValueError(f"{REGION_FIELD[0]} (face regions) lost")
+    for key, value in src.items():
+        if not (key.startswith(("IPTC:", "XMP")) or key in EXIF_TEXT_KEYS) or value in (None, ""):
+            continue
+        if dst.get(key) != value:
+            raise ValueError(f"{key} differs: TIFF {value!r}, JPEG {dst.get(key)!r}")
 
 
 def process(tiff: Path, root: Path, dest: Path, exiftool: str, dry_run: bool) -> str:
     jpg = tiff.with_suffix(".jpg")
+    part = tiff.with_name(tiff.stem + ".part.jpg")  # the JPEG only gets its final name once verified
     target = dest_path(tiff, root, dest)
     if jpg.exists():
         return "skipped"
@@ -133,13 +144,16 @@ def process(tiff: Path, root: Path, dest: Path, exiftool: str, dry_run: bool) ->
         raise FileExistsError(f"destination already exists: {target}")
     if dry_run:
         return "converted"
+    part.unlink(missing_ok=True)  # leftover of a crashed run
     try:
-        convert(tiff, jpg)
-        copy_metadata(tiff, jpg, exiftool)
-        verify(tiff, jpg, exiftool)
+        convert(tiff, part)
+        copy_metadata(tiff, part, exiftool)
+        verify(tiff, part, exiftool)
+        os.replace(part, jpg)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(tiff), str(target))
     except BaseException:
+        part.unlink(missing_ok=True)
         jpg.unlink(missing_ok=True)
         raise
     return "converted"
@@ -169,7 +183,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = process(tiff, root, dest, exiftool, args.dry_run)
             counts[result] += 1
-            log.info("%s: %s", result, tiff)
+            if result == "skipped":
+                log.warning("skipped (a .jpg already exists, the TIFF stays in place): %s", tiff)
+            else:
+                log.info("%s: %s", result, tiff)
         except Exception as exc:  # one bad file must not stop the batch
             counts["failed"] += 1
             log.error("FAILED %s: %s", tiff, exc)

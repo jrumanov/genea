@@ -191,3 +191,85 @@ def test_move_never_overwrites(tmp_path, monkeypatch):
     assert t2j.main(["--root", str(root), "--dest", str(dest)]) == 1
     assert (root / "a.tif").exists() and not (root / "a.jpg").exists()
     assert (dest / "a.tif").read_bytes() == b"old"
+
+
+# ---- Review fixes
+def make_iptc_tiff(path: Path) -> Path:
+    make_tiff(path, meta=False)
+    run_exiftool(["-overwrite_original", "-IPTC:CodedCharacterSet=UTF8", "-charset", "iptc=utf8",
+                  "-IPTC:Keywords=Ďurčo", "-IPTC:ObjectName=Svadba Ľubice",
+                  "-IPTC:Caption-Abstract=Ľudmila Čierna", "-XMP-dc:Subject=Ťažký", str(path)])
+    return path
+
+
+@needs_exiftool
+def test_non_latin_iptc_text_survives(tmp_path):
+    tif = make_iptc_tiff(tmp_path / "a.tif")
+    jpg = tmp_path / "a.jpg"
+    t2j.convert(tif, jpg)
+    exe = t2j.require_exiftool()
+    t2j.copy_metadata(tif, jpg, exe)
+    t2j.verify(tif, jpg, exe)
+    got = tags(jpg, "IPTC:Keywords", "IPTC:ObjectName", "IPTC:Caption-Abstract", "XMP-dc:Subject")
+    assert got["Keywords"] == "Ďurčo" and got["ObjectName"] == "Svadba Ľubice"
+    assert got["Caption-Abstract"] == "Ľudmila Čierna" and got["Subject"] == "Ťažký"
+
+
+@needs_exiftool
+def test_verify_fails_when_a_keyword_differs(tmp_path):
+    tif = make_iptc_tiff(tmp_path / "a.tif")
+    jpg = tmp_path / "a.jpg"
+    t2j.convert(tif, jpg)
+    exe = t2j.require_exiftool()
+    t2j.copy_metadata(tif, jpg, exe)
+    run_exiftool(["-overwrite_original", "-IPTC:Keywords=Durco", str(jpg)])
+    with pytest.raises(ValueError, match="Keywords"):
+        t2j.verify(tif, jpg, exe)
+
+
+@needs_exiftool
+def test_leftover_partial_file_does_not_cause_skip(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root, dest = tmp_path / "root", tmp_path / "dest"
+    make_tiff(root / "a.tif")
+    (root / "a.part.jpg").write_bytes(b"junk from a crashed run")
+    assert t2j.main(["--root", str(root), "--dest", str(dest)]) == 0
+    assert (dest / "a.tif").exists() and (root / "a.jpg").exists()
+    assert not (root / "a.part.jpg").exists()
+
+
+@needs_exiftool
+def test_final_jpg_does_not_exist_until_verified(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root, dest = tmp_path / "root", tmp_path / "dest"
+    make_tiff(root / "a.tif")
+    seen = {}
+
+    def spy(tiff, jpg, exe):
+        seen["final_exists"] = (root / "a.jpg").exists()
+        raise ValueError("stop")
+
+    monkeypatch.setattr(t2j, "verify", spy)
+    assert t2j.main(["--root", str(root), "--dest", str(dest)]) == 1
+    assert seen["final_exists"] is False
+    assert not list(root.glob("*.jpg"))
+
+
+def test_multipage_tiff_fails_and_stays(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root, dest = tmp_path / "root", tmp_path / "dest"
+    root.mkdir()
+    a, b = Image.new("RGB", (10, 10)), Image.new("RGB", (10, 10), "red")
+    a.save(root / "m.tif", save_all=True, append_images=[b])
+    monkeypatch.setattr(t2j, "require_exiftool", lambda: "exiftool")
+    assert t2j.main(["--root", str(root), "--dest", str(dest)]) == 1
+    assert (root / "m.tif").exists() and not list(root.glob("*.jpg"))
+
+
+def test_grey_alpha_goes_on_white(tmp_path):
+    tif = tmp_path / "la.tif"
+    Image.new("LA", (4, 4), (0, 0)).save(tif)
+    jpg = tmp_path / "la.jpg"
+    t2j.convert(tif, jpg)
+    with Image.open(jpg) as im:
+        assert im.getpixel((1, 1))[0] > 250
