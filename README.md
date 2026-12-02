@@ -346,6 +346,25 @@ A log file `tiff_to_jpeg_<time>.log` is written to the current folder. Files tha
 are skipped, and an existing file in the destination is never overwritten. Afterwards rebuild the index
 (`genea index`), because the TIFF paths it knows have moved.
 
+## Dates from filenames
+
+`scripts/dates_from_filenames.py` writes the EXIF `DateTimeOriginal` of JPEGs from the date prefix of their
+filename, so viewers and Immich sort the photos by it. The prefix is `YYYY_MM_DD`; an unknown month or day is
+`00` and a trailing `~` marks an approximate date (`1968_00_00-name.jpg`, `1910_00_00~-name.jpg`). Unknown
+parts become `01` and the time is `12:00:00` (`1968_00_00` -> `1968:01:01 12:00:00`). Files without a prefix
+and impossible dates (month 13, 31 June) are skipped and counted. A file that already has a
+`DateTimeOriginal` keeps it; the summary says how many of those disagree with the filename.
+
+```
+uv run python scripts/dates_from_filenames.py --dry-run
+uv run python scripts/dates_from_filenames.py                      # D:\Foto DB
+uv run python scripts/dates_from_filenames.py --root "D:\Foto DB\Jakub photos scanned"
+uv run python scripts/dates_from_filenames.py --overwrite          # also replace existing dates
+```
+
+Only that one tag is written and the file's modified time is kept. A log `dates_from_filenames_<time>.log`
+goes to the current folder. Afterwards rescan the library in Immich so it reads the new dates.
+
 ## Privacy
 
 With an `ollama:` model, nothing leaves your computer. With a cloud model, your questions and the
