@@ -11,8 +11,18 @@ DateTimeOriginal keep it unless --overwrite is given.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
 from datetime import date
+from pathlib import Path
+
+from genea.exiftool import run_exiftool
+
+DEFAULT_ROOT = Path(r"D:\Foto DB")
+JPEG_SUFFIXES = {".jpg", ".jpeg"}
+CHUNK = 200
 
 PREFIX = re.compile(r"^(\d{4})_(\d{2})_(\d{2})(~)?-")
 
@@ -33,3 +43,30 @@ def parse_prefix(name: str) -> str | None:
     except ValueError as exc:
         raise InvalidDate(f"{m[1]}_{m[2]}_{m[3]}: {exc}") from exc
     return f"{year:04d}:{month or 1:02d}:{day or 1:02d} 12:00:00"
+
+
+def require_exiftool() -> str:
+    exe = shutil.which("exiftool")
+    if exe is None:
+        raise SystemExit("ExifTool not found on PATH. Install it from https://exiftool.org and try again.")
+    return exe
+
+
+def find_jpegs(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        found += [Path(folder) / n for n in files if Path(n).suffix.lower() in JPEG_SUFFIXES]
+    return sorted(found)
+
+
+def read_dates(paths: list[Path], exiftool: str) -> dict[Path, str | None]:
+    """Existing DateTimeOriginal of each file ("YYYY:MM:DD HH:MM:SS"), None when missing or blank."""
+    result: dict[Path, str | None] = {p: None for p in paths}
+    for i in range(0, len(paths), CHUNK):
+        chunk = paths[i:i + CHUNK]
+        out = run_exiftool(["-json", "-charset", "utf8", "-DateTimeOriginal", *[str(p) for p in chunk]], exiftool)
+        for row in json.loads(out):
+            value = str(row.get("DateTimeOriginal") or "").strip()
+            result[Path(row["SourceFile"])] = value or None
+    return result

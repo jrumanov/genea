@@ -43,3 +43,40 @@ def test_parse_prefix_no_prefix(name):
 def test_parse_prefix_invalid(name):
     with pytest.raises(dff.InvalidDate):
         dff.parse_prefix(name)
+
+
+# ---- Task 2
+def make_jpeg(path: Path, date: str | None = None) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8)).save(path, "JPEG")
+    if date is not None:
+        run_exiftool(["-overwrite_original", f"-DateTimeOriginal={date}", str(path)])
+    return path
+
+
+def test_find_jpegs_recursive_case_insensitive_skips_dot_dirs(tmp_path):
+    for rel in ["a.jpg", "s/B.JPEG", "s/c.tif", ".genea/d.jpg", ".dtrash/e.jpg", "s/.hidden/f.jpg"]:
+        make_jpeg(tmp_path / rel)
+    assert dff.find_jpegs(tmp_path) == sorted([tmp_path / "a.jpg", tmp_path / "s" / "B.JPEG"])
+
+
+@needs_exiftool
+def test_read_dates(tmp_path):
+    p1 = make_jpeg(tmp_path / "a.jpg", "2016:07:15 15:01:27")
+    p2 = make_jpeg(tmp_path / "b.jpg", "")
+    p3 = make_jpeg(tmp_path / "c.jpg")
+    exe = dff.require_exiftool()
+    assert dff.read_dates([p1, p2, p3], exe) == {p1: "2016:07:15 15:01:27", p2: None, p3: None}
+
+
+@needs_exiftool
+def test_read_dates_more_than_one_chunk(tmp_path):
+    paths = [make_jpeg(tmp_path / f"f{i}.jpg") for i in range(250)]
+    got = dff.read_dates(paths, dff.require_exiftool())
+    assert set(got) == set(paths)
+
+
+def test_require_exiftool_missing(monkeypatch):
+    monkeypatch.setattr(dff.shutil, "which", lambda _: None)
+    with pytest.raises(SystemExit):
+        dff.require_exiftool()
