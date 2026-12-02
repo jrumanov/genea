@@ -339,6 +339,7 @@ that keeps the same relative folders; on any problem the TIFF stays where it is.
 uv run python scripts/tiff_to_jpeg.py --dry-run     # list what would happen
 uv run python scripts/tiff_to_jpeg.py               # D:\Foto DB -> D:\Foto DB TIFF originals
 uv run python scripts/tiff_to_jpeg.py --root <folder> --dest <folder>
+uv run python scripts/tiff_to_jpeg.py --workers 4      # convert 4 files in parallel (default 1)
 ```
 
 A log file `tiff_to_jpeg_<time>.log` is written to the current folder. Files that already have a `.jpg`

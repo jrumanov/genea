@@ -309,3 +309,96 @@ def test_iptc_value_missing_or_different_still_fails(monkeypatch, tmp_path, dst)
 def test_xmp_value_cut_still_fails(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="Subject"):
         _verify_with(monkeypatch, tmp_path, {"XMP-dc:Subject": LONG}, {"XMP-dc:Subject": LONG[:32]})
+
+
+# ---- Parallel workers
+def _fake_tiffs(root: Path, names: list[str]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        (root / n).write_bytes(b"x")
+
+
+def _instrument(monkeypatch, seen: dict):
+    import threading
+    import time
+
+    lock = threading.Lock()
+    seen.update(active=0, peak=0, per_stem={}, peak_stem=0)
+
+    def fake_process(tiff, root, dest, exiftool, dry_run):
+        stem = (tiff.parent, tiff.stem.lower())
+        with lock:
+            seen["active"] += 1
+            seen["peak"] = max(seen["peak"], seen["active"])
+            seen["per_stem"][stem] = seen["per_stem"].get(stem, 0) + 1
+            seen["peak_stem"] = max(seen["peak_stem"], seen["per_stem"][stem])
+        time.sleep(0.1)
+        with lock:
+            seen["active"] -= 1
+            seen["per_stem"][stem] -= 1
+        return "converted"
+
+    monkeypatch.setattr(t2j, "process", fake_process)
+    monkeypatch.setattr(t2j, "require_exiftool", lambda: "exiftool")
+
+
+def test_workers_run_different_files_concurrently(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seen: dict = {}
+    _instrument(monkeypatch, seen)
+    _fake_tiffs(tmp_path / "root", [f"f{i}.tif" for i in range(8)])
+    assert t2j.main(["--root", str(tmp_path / "root"), "--dest", str(tmp_path / "d"), "--workers", "4"]) == 0
+    assert 1 < seen["peak"] <= 4
+
+
+def test_same_name_files_never_run_at_the_same_time(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seen: dict = {}
+    _instrument(monkeypatch, seen)
+    _fake_tiffs(tmp_path / "root", ["a.tif", "a.tiff", "b.tif", "b.tiff", "c.tif", "c.tiff"])
+    assert t2j.main(["--root", str(tmp_path / "root"), "--dest", str(tmp_path / "d"), "--workers", "4"]) == 0
+    assert seen["peak_stem"] == 1
+
+
+def test_default_is_one_worker(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seen: dict = {}
+    _instrument(monkeypatch, seen)
+    _fake_tiffs(tmp_path / "root", [f"f{i}.tif" for i in range(4)])
+    assert t2j.main(["--root", str(tmp_path / "root"), "--dest", str(tmp_path / "d")]) == 0
+    assert seen["peak"] == 1
+
+
+@pytest.mark.parametrize("bad", ["0", "-2", "x"])
+def test_workers_must_be_a_positive_number(tmp_path, monkeypatch, bad):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit):
+        t2j.main(["--root", str(tmp_path), "--workers", bad])
+
+
+def test_a_failing_file_is_counted_and_others_continue_in_parallel(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    _fake_tiffs(tmp_path / "root", [f"f{i}.tif" for i in range(6)])
+    monkeypatch.setattr(t2j, "require_exiftool", lambda: "exiftool")
+
+    def flaky(tiff, root, dest, exiftool, dry_run):
+        if tiff.name == "f3.tif":
+            raise ValueError("boom")
+        return "converted"
+
+    monkeypatch.setattr(t2j, "process", flaky)
+    with caplog.at_level("INFO", logger="tiff_to_jpeg"):
+        assert t2j.main(["--root", str(tmp_path / "root"), "--dest", str(tmp_path / "d"), "--workers", "3"]) == 1
+    assert "converted 5, skipped 0, failed 1" in caplog.text
+    assert "FAILED" in caplog.text and "f3.tif" in caplog.text
+
+
+@needs_exiftool
+def test_real_conversion_with_four_workers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root, dest = tmp_path / "root", tmp_path / "dest"
+    for i in range(6):
+        make_tiff(root / f"s{i % 2}" / f"p{i}.tif")
+    assert t2j.main(["--root", str(root), "--dest", str(dest), "--workers", "4"]) == 0
+    assert len(list(root.rglob("*.jpg"))) == 6 and len(list(dest.rglob("*.tif"))) == 6
+    assert not list(root.rglob("*.tif")) and not list(root.rglob("*.part.jpg"))
