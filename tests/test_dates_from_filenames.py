@@ -199,3 +199,14 @@ def test_failure_returns_one(tmp_path, monkeypatch, caplog):
         assert dff.main(["--root", str(root)]) == 1
     assert "FAILED" in caplog.text and "1968_00_00-a.jpg" in caplog.text
     assert "updated 1," in summary(caplog) and "failed 1" in summary(caplog)
+
+
+# ---- Review fix: only the real EXIF date counts as "already has a date"
+@needs_exiftool
+def test_iptc_scan_date_is_not_an_existing_exif_date(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    p = make_jpeg(tmp_path / "root" / "1980_00_00~-babka.jpg")
+    run_exiftool(["-overwrite_original", "-IPTC:DateCreated=2023:03:06", "-IPTC:TimeCreated=18:27:01", str(p)])
+    assert dff.read_dates([p], dff.require_exiftool())[p] is None  # exiftool's derived Composite date is ignored
+    assert dff.main(["--root", str(tmp_path / "root")]) == 0
+    assert dates(p)[p] == "1980:01:01 12:00:00"
