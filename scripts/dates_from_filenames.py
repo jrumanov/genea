@@ -7,6 +7,7 @@ DateTimeOriginal keep it unless --overwrite is given.
 
     uv run python scripts/dates_from_filenames.py --dry-run
     uv run python scripts/dates_from_filenames.py
+    uv run python scripts/dates_from_filenames.py --workers 4
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import os
 import re
 import shutil
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from genea.exiftool import ExifToolError, run_exiftool
 DEFAULT_ROOT = Path(r"D:\Foto DB")
 JPEG_SUFFIXES = {".jpg", ".jpeg"}
 CHUNK = 200
+WORKERS = 4
 
 log = logging.getLogger("dates_from_filenames")
 PREFIX = re.compile(r"^(\d{4})_(\d{2})_(\d{2})(~)?-")
@@ -64,15 +67,22 @@ def find_jpegs(root: Path) -> list[Path]:
     return sorted(found)
 
 
-def read_dates(paths: list[Path], exiftool: str) -> dict[Path, str | None]:
+def read_dates(paths: list[Path], exiftool: str, workers: int = 1, label: str = "") -> dict[Path, str | None]:
     """Existing DateTimeOriginal of each file ("YYYY:MM:DD HH:MM:SS"), None when missing or blank."""
     result: dict[Path, str | None] = {p: None for p in paths}
-    for i in range(0, len(paths), CHUNK):
-        chunk = paths[i:i + CHUNK]
+    chunks = [paths[i:i + CHUNK] for i in range(0, len(paths), CHUNK)]
+
+    def read_chunk(chunk: list[Path]) -> list[dict]:
         out = run_exiftool(["-json", "-charset", "utf8", "-EXIF:DateTimeOriginal", *[str(p) for p in chunk]], exiftool)
-        for row in json.loads(out):
-            value = str(row.get("DateTimeOriginal") or "").strip()
-            result[Path(row["SourceFile"])] = value or None
+        return json.loads(out)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for n, rows in enumerate(pool.map(read_chunk, chunks), 1):
+            for row in rows:
+                value = str(row.get("DateTimeOriginal") or "").strip()
+                result[Path(row["SourceFile"])] = value or None
+            if label:
+                log.info("%s: %d/%d files", label, min(n * CHUNK, len(paths)), len(paths))
     return result
 
 
@@ -80,14 +90,16 @@ def _write_one(path: Path, value: str, exiftool: str) -> None:
     run_exiftool(["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path)], exiftool)
 
 
-def write_dates(items: list[tuple[Path, str]], exiftool: str) -> dict[Path, Exception | None]:
+def write_dates(items: list[tuple[Path, str]], exiftool: str, workers: int = 1) -> dict[Path, Exception | None]:
     """Write each file's own value in batches, read every value back, retry misses one by one.
 
     Returns None for a file that now holds the value, otherwise the exception that explains why not.
     """
     result: dict[Path, Exception | None] = {p: None for p, _ in items}
-    for i in range(0, len(items), CHUNK):
-        chunk = items[i:i + CHUNK]
+    chunks = [items[i:i + CHUNK] for i in range(0, len(items), CHUNK)]
+
+    def write_chunk(chunk: list[tuple[Path, str]]) -> dict[Path, Exception]:
+        failures: dict[Path, Exception] = {}
         args: list[str] = []
         for path, value in chunk:
             args += ["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path), "-execute"]
@@ -103,10 +115,16 @@ def write_dates(items: list[tuple[Path, str]], exiftool: str) -> dict[Path, Exce
                 _write_one(path, value, exiftool)
                 now = read_dates([path], exiftool)[path]
             except ExifToolError as exc:
-                result[path] = exc
+                failures[path] = exc
                 continue
             if now != value:
-                result[path] = ValueError(f"DateTimeOriginal is {now!r} after writing, expected {value!r}")
+                failures[path] = ValueError(f"DateTimeOriginal is {now!r} after writing, expected {value!r}")
+        return failures
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for n, failures in enumerate(pool.map(write_chunk, chunks), 1):
+            result.update(failures)
+            log.info("written: %d/%d files", min(n * CHUNK, len(items)), len(items))
     return result
 
 
@@ -122,7 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     p.add_argument("--dry-run", action="store_true", help="list what would happen, change nothing")
     p.add_argument("--overwrite", action="store_true", help="also replace a DateTimeOriginal the file already has")
+    p.add_argument("--workers", type=int, default=WORKERS, help=f"parallel ExifTool processes (default {WORKERS})")
     args = p.parse_args(argv)
+    args.workers = max(1, args.workers)
 
     logfile = Path.cwd() / f"dates_from_filenames_{datetime.now():%Y%m%d_%H%M%S}.log"
     logging.basicConfig(
@@ -132,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     exiftool = require_exiftool()
     jpegs = find_jpegs(args.root)
-    log.info("%d JPEG files under %s%s", len(jpegs), args.root, " (dry run)" if args.dry_run else "")
+    log.info("%d JPEG files under %s%s, %d workers", len(jpegs), args.root, " (dry run)" if args.dry_run else "", args.workers)
 
     wanted: list[tuple[Path, str]] = []
     no_prefix = invalid = 0
@@ -148,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             wanted.append((path, value))
 
-    existing = read_dates([p for p, _ in wanted], exiftool)
+    existing = read_dates([p for p, _ in wanted], exiftool, args.workers, "read existing dates")
     to_write: list[tuple[Path, str]] = []
     kept = differ = 0
     for path, value in wanted:
@@ -168,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             log.info("would update to %s: %s", value, path)
     else:
         values = dict(to_write)
-        for path, error in write_dates(to_write, exiftool).items():
+        for path, error in write_dates(to_write, exiftool, args.workers).items():
             if error is None:
                 updated += 1
                 log.info("updated to %s: %s", values[path], path)
