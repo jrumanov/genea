@@ -69,7 +69,7 @@ def read_dates(paths: list[Path], exiftool: str) -> dict[Path, str | None]:
     result: dict[Path, str | None] = {p: None for p in paths}
     for i in range(0, len(paths), CHUNK):
         chunk = paths[i:i + CHUNK]
-        out = run_exiftool(["-json", "-charset", "utf8", "-DateTimeOriginal", *[str(p) for p in chunk]], exiftool)
+        out = run_exiftool(["-json", "-charset", "utf8", "-EXIF:DateTimeOriginal", *[str(p) for p in chunk]], exiftool)
         for row in json.loads(out):
             value = str(row.get("DateTimeOriginal") or "").strip()
             result[Path(row["SourceFile"])] = value or None
