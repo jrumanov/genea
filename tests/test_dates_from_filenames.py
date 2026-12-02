@@ -191,9 +191,9 @@ def test_failure_returns_one(tmp_path, monkeypatch, caplog):
     for n in ("1968_00_00-a.jpg", "1969_00_00-b.jpg"):
         (root / n).write_bytes(b"x")
     monkeypatch.setattr(dff, "require_exiftool", lambda: "exiftool")
-    monkeypatch.setattr(dff, "read_dates", lambda paths, exe: {p: None for p in paths})
+    monkeypatch.setattr(dff, "read_dates", lambda paths, exe, *a: {p: None for p in paths})
     monkeypatch.setattr(dff, "write_dates",
-                        lambda items, exe: {p: (RuntimeError("boom") if p.name.startswith("1968") else None)
+                        lambda items, exe, *a: {p: (RuntimeError("boom") if p.name.startswith("1968") else None)
                                             for p, _ in items})
     with caplog.at_level("INFO", logger="dates_from_filenames"):
         assert dff.main(["--root", str(root)]) == 1
