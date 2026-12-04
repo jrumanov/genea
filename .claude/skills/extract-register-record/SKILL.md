@@ -40,6 +40,7 @@ skipped.
 | `Surname_Given` | The person to find. For a marriage there are two: groom first, bride second. Spelling is the user's normalized one; the book may spell it differently (Bozsik / Bóžik / Bózsik, Janos / János / Joannes), so match by sound, date and parents, not by exact letters. |
 | `<book>` | `rodny_zaznam`, `rodny_krstny_zaznam` (birth / baptism), `svadobny_zaznam`, `sobasny_zaznam` (marriage), `umrtny_zaznam` (death). Others (`skolsky_zaznam`, `supis_zidov_odpis`) are not register entries: ask the user. |
 | `_a1`, `_b2`, `_b` | Page or part of the same document. Output name below. |
+| `_back` | The reverse of a document. If the front has an `.md`, write nothing for the back: report it as "back side, front already extracted", and mention any stamp or certification date you saw. Only transcribe it when the user asks. |
 
 Say the parsed target (person, event date, book type) to the user in one line before reading the image.
 
