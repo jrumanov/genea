@@ -151,7 +151,13 @@ class MetadataChanged(RuntimeError):
 
 
 IGNORED_GROUPS = {"ExifTool", "System", "Composite"}
-IGNORED_TAGS = {"ExifIFD:DateTimeOriginal"}  # the only tag a write may change; an XMP or maker-note copy is not touched
+IGNORED_TAGS = {
+    "ExifIFD:DateTimeOriginal",  # the only tag a write may change; an XMP or maker-note copy is not touched
+    # A byte offset ExifTool recomputes whenever it rewrites the EXIF block. In JPEGs exported from a Sony ARW it
+    # already points past the end of the file (no hidden data exists), so it is a stale pointer, not metadata.
+    # HiddenDataLength and HiddenData stay compared.
+    "Sony:HiddenDataOffset",
+}
 # Tags ExifTool adds when it has to create the EXIF block of a JPEG that had none. Allowed only as additions
 # (the tag was absent before); a changed or removed tag is always a difference.
 STRUCTURE_TAGS = {
