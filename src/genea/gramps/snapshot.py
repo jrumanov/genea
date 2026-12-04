@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -79,6 +80,18 @@ def same_tree(a: bytes, b: bytes) -> bool:
         return kept
 
     return records(a) == records(b)
+
+
+def same_xml(a: bytes, b: bytes) -> bool:
+    """Equal after gunzip: the gzip header carries the export time, so raw bytes differ on every export."""
+
+    def plain(data: bytes) -> bytes:
+        try:
+            return gzip.decompress(data)
+        except (OSError, EOFError):
+            return data
+
+    return plain(a) == plain(b)
 
 
 def _today() -> str:
