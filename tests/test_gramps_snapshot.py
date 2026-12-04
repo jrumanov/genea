@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from genea.gramps import snapshot
-from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree, same_xml
+from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree, same_tree_any_eol, same_xml
 
 PR_URL = "https://github.com/x/y/pull/7"
 TODAY = "2026-11-05"
@@ -171,6 +171,12 @@ def test_same_tree_line_endings_and_trailing_newline_count_as_different():
     # deliberate: raw bytes are compared, so the before commit keeps the diff honest
     assert not same_tree(ged("a"), ged("a").replace(b"\r\n", b"\n"))
     assert not same_tree(ged("a"), ged("a").rstrip())
+
+
+def test_same_tree_any_eol_ignores_crlf_but_not_content():
+    lf = ged("a").replace(b"\r\n", b"\n")
+    assert same_tree_any_eol(ged("a"), lf) and same_tree_any_eol(lf, ged("b"))
+    assert not same_tree_any_eol(ged("a", "Anna"), ged("a", "Anne").replace(b"\r\n", b"\n"))
 
 
 def test_same_tree_real_difference_after_head():

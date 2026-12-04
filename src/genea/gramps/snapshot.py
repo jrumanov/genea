@@ -82,6 +82,15 @@ def same_tree(a: bytes, b: bytes) -> bool:
     return records(a) == records(b)
 
 
+def same_tree_any_eol(a: bytes, b: bytes) -> bool:
+    """same_tree, but CRLF and LF count as equal.
+
+    For "did Gramps Web change?": a work tree with core.autocrlf=true holds CRLF while Gramps exports
+    LF, and git converts back on commit, so the difference is not a change.
+    """
+    return same_tree(a.replace(b"\r\n", b"\n"), b.replace(b"\r\n", b"\n"))
+
+
 def same_xml(a: bytes, b: bytes) -> bool:
     """Equal after gunzip: the gzip header carries the export time, so raw bytes differ on every export."""
 
