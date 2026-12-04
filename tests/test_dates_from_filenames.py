@@ -436,6 +436,16 @@ def test_corrupting_write_is_reverted(tmp_path, monkeypatch, caplog):
     assert "REVERTED" in caplog.text and "Make" in caplog.text
 
 
+def test_snapshot_ignores_sony_hidden_data_offset_but_not_its_length(tmp_path, monkeypatch):
+    p = tmp_path / "a.jpg"
+    row = {"SourceFile": str(p), "Sony:HiddenDataOffset": 21138624, "Sony:HiddenDataLength": 53248,
+           "File:ImageDataHash": "x"}
+    monkeypatch.setattr(dff, "run_exiftool", lambda *a, **kw: json.dumps([row]))
+    tags = dff.snapshot_files([p], "exiftool")[p]
+    assert "Sony:HiddenDataOffset" not in tags
+    assert tags["Sony:HiddenDataLength"] == 53248 and tags["File:ImageDataHash"] == "x"
+
+
 @needs_exiftool
 def test_stale_backup_fails_that_file_and_loses_nothing(tmp_path):
     stale_file, ok = make_rich_jpeg(tmp_path / "a.jpg"), make_rich_jpeg(tmp_path / "b.jpg")
