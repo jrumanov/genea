@@ -119,6 +119,7 @@ def test_http_url_refused(tmp_path, fake, monkeypatch):
     with pytest.raises(GrampsError, match="https"):
         open_client(_KB(tmp_path, "http://gw.example.net"), "a.ged", fake.transport)
     open_client(_KB(tmp_path, "http://localhost:5000"), "a.ged", fake.transport)
+    open_client(_KB(tmp_path, "http://v0yag3r.local:8080"), "a.ged", fake.transport)
     assert json.loads((tmp_path / "gramps_web.json").read_text()) == {"me": "tree-a"}
 
 

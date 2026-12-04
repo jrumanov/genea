@@ -174,7 +174,7 @@ Nothing is written without your confirmation, and there is no MCP tool for it: C
 you can apply.
 
 ```toml
-gramps_web_url = "https://gramps.example.net"   # https only (http for localhost)
+gramps_web_url = "https://gramps.example.net"   # https only (http only for localhost or a .local LAN name)
 gramps_web_xml_snapshot = true                   # also keep a Gramps XML export in each snapshot
 
 [gramps_web_trees]
