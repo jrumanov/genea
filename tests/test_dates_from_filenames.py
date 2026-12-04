@@ -251,3 +251,60 @@ def test_immich_url_requires_root_and_key(monkeypatch):
     monkeypatch.delenv("IMMICH_API_KEY", raising=False)
     with pytest.raises(SystemExit):
         dff.main(["--immich-url", "http://x", "--immich-root", "/p"])
+
+
+# ---- Series times
+@pytest.mark.parametrize("name, expected", [
+    ("2000_02_03-deni_0541aa.jpg", "2000_02_03-deni_0541"),
+    ("2000_02_03-jakub_004.jpg", "2000_02_03-jakub_004"),
+    ("2000_02_03-adresa.jpg", "2000_02_03-adresa"),
+    ("1910_00_00~-x_12b_copy.jpg", "1910_00_00~-x_12"),
+])
+def test_series_key(name, expected):
+    assert dff.series_key(name) == expected
+
+
+def paths(*names, folder="f"):
+    return [Path(folder) / n for n in names]
+
+
+def test_assign_times_parts_and_series():
+    deni = paths("2000_02_03-deni_0541aa.jpg", "2000_02_03-deni_0541ab.jpg", "2000_02_03-deni_0541b.jpg", folder="a")
+    jakub = paths("2000_02_03-jakub_004.jpg", folder="b")
+    times = dff.assign_times(jakub + deni)
+    assert [times[p] for p in deni] == ["2000:02:03 12:00:00", "2000:02:03 12:00:01", "2000:02:03 12:00:02"]
+    assert times[jakub[0]] == "2000:02:03 12:01:00"
+
+
+def test_adding_a_part_does_not_move_other_series():
+    base = paths("2000_02_03-deni_0541aa.jpg", "2000_02_03-deni_0541b.jpg", "2000_02_03-jakub_004.jpg")
+    before = dff.assign_times(base)[base[2]]
+    after = dff.assign_times(base + paths("2000_02_03-deni_0541ac.jpg"))[base[2]]
+    assert before == after == "2000:02:03 12:01:00"
+
+
+def test_series_of_61_takes_two_minutes_and_60_takes_one():
+    big = paths(*[f"2000_02_03-a_001{chr(97 + i // 26)}{chr(97 + i % 26)}.jpg" for i in range(61)], "2000_02_03-b_001.jpg")
+    assert dff.assign_times(big)[big[-1]] == "2000:02:03 12:02:00"
+    sixty = paths(*[f"2000_02_03-a_001{chr(97 + i // 26)}{chr(97 + i % 26)}.jpg" for i in range(60)], "2000_02_03-b_001.jpg")
+    assert dff.assign_times(sixty)[sixty[-1]] == "2000:02:03 12:01:00"
+
+
+def test_unknown_month_sorts_before_real_jan_1():
+    unknown, real = paths("1968_00_00-a_1.jpg")[0], paths("1968_01_01-a_1.jpg")[0]
+    times = dff.assign_times([real, unknown])
+    assert times[unknown] == "1968:01:01 12:00:00"
+    assert times[real] == "1968:01:01 12:01:00"
+
+
+def test_undated_and_invalid_files_are_skipped():
+    files = paths("IMG_1.jpg", "2023_02_29-x_1.jpg", "2000_02_03-x_1.jpg")
+    assert list(dff.assign_times(files)) == [files[2]]
+
+
+def test_overflow_clamps_to_235959_and_warns(caplog):
+    files = paths(*[f"2000_02_03-s_{i:04d}.jpg" for i in range(721)])
+    times = dff.assign_times(files)
+    assert times[files[719]] == "2000:02:03 23:59:00"
+    assert times[files[720]] == "2000:02:03 23:59:59"
+    assert "23:59:59" in caplog.text

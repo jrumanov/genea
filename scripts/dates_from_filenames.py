@@ -19,6 +19,7 @@ date of the asset, through its API. The API key is read from the IMMICH_API_KEY 
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ DEFAULT_ROOT = Path(r"D:\Foto DB")
 JPEG_SUFFIXES = {".jpg", ".jpeg"}
 CHUNK = 200
 WORKERS = 4
+DAY_SECONDS = 12 * 3600  # 12:00:00 .. 23:59:59
 
 log = logging.getLogger("dates_from_filenames")
 PREFIX = re.compile(r"^(\d{4})_(\d{2})_(\d{2})(~)?-")
@@ -58,6 +60,53 @@ def parse_prefix(name: str) -> str | None:
     except ValueError as exc:
         raise InvalidDate(f"{m[1]}_{m[2]}_{m[3]}: {exc}") from exc
     return f"{year:04d}:{month or 1:02d}:{day or 1:02d} 12:00:00"
+
+
+def series_key(name: str) -> str:
+    """Date prefix plus the rest of the name cut after its last run of digits, extension dropped.
+
+    deni_0541aa and deni_0541b are parts of one series; a name without digits is a series of its own.
+    """
+    m = PREFIX.match(name)
+    prefix, rest = (m[0], name[m.end():]) if m else ("", name)
+    rest = rest.rsplit(".", 1)[0] if "." in rest else rest
+    last = None
+    for last in re.finditer(r"\d+", rest):
+        pass
+    return prefix + (rest[:last.end()] if last else rest)
+
+
+def assign_times(files: list[Path]) -> dict[Path, str]:
+    """Time for every file with a valid date prefix, in filename order within each date.
+
+    Files with the same base date are one group (across folders). Series of a group are sorted by name and
+    get one minute each (ceil(parts / 60) minutes when bigger); the parts of a series get one second each.
+    A day holds 720 minutes after 12:00; the rest is clamped to 23:59:59 with a warning.
+    """
+    groups: dict[str, list[Path]] = {}
+    for path in files:
+        try:
+            base = parse_prefix(path.name)
+        except InvalidDate:
+            continue
+        if base is not None:
+            groups.setdefault(base, []).append(path)
+    times: dict[Path, str] = {}
+    for base, members in groups.items():
+        series: dict[str, list[Path]] = {}
+        for path in sorted(members, key=lambda p: p.name):
+            series.setdefault(series_key(path.name), []).append(path)
+        minute = 0
+        for key in sorted(series):
+            for i, path in enumerate(series[key]):
+                seconds = minute * 60 + i
+                if seconds >= DAY_SECONDS:
+                    log.warning("more than %d minutes of files on %s, clamping %s to 23:59:59", DAY_SECONDS // 60, base[:10], path)
+                    seconds = DAY_SECONDS - 1
+                total = 12 * 3600 + seconds
+                times[path] = f"{base[:10]} {total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+            minute += math.ceil(len(series[key]) / 60)
+    return times
 
 
 def require_exiftool() -> str:
