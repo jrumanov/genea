@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from genea.gramps import snapshot
-from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree
+from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree, same_xml
 
 PR_URL = "https://github.com/x/y/pull/7"
 TODAY = "2026-11-05"
@@ -328,3 +328,12 @@ def test_read_from_branch(repo):
     assert snapshot.read_from_branch(repo, branch, "genea-review/a.md") == "# review\n"
     with pytest.raises(SnapshotError, match="genea-review/none.md"):
         snapshot.read_from_branch(repo, branch, "genea-review/none.md")
+
+
+def test_same_xml_ignores_gzip_header():
+    import gzip
+    a = gzip.compress(b"<database/>", mtime=1)
+    b = gzip.compress(b"<database/>", mtime=2)
+    assert a != b and same_xml(a, b)
+    assert not same_xml(a, gzip.compress(b"<database>x</database>"))
+    assert same_xml(b"plain", b"plain") and not same_xml(b"plain", b"other")
