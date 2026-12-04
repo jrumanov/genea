@@ -1,16 +1,20 @@
 """Write EXIF DateTimeOriginal into JPEGs from the date prefix of their filenames.
 
 Prefix: YYYY_MM_DD, a month or day that is not known is 00, a trailing ~ marks an approximate date
-(1968_00_00-name.jpg, 1910_00_00~-name.jpg). Unknown parts become 01 and the time is 12:00:00, so
-viewers sort the photos by the part of the date that is known. Files that already have a
-DateTimeOriginal keep it unless --overwrite is given.
+(1968_00_00-name.jpg, 1910_00_00~-name.jpg). Unknown parts become 01. Files with the same date get distinct
+times so viewers keep the filename order: a series (the name up to its last digits, deni_0541 for deni_0541aa
+and deni_0541b) gets one minute from 12:00:00 on, its parts one second each, so files can be added to a series
+later without moving another one. The filename date always replaces an existing DateTimeOriginal (the old value
+is logged) and only files whose date differs are written, so running it again after adding files is cheap.
+Files without a date prefix are never touched. Nothing but DateTimeOriginal may change: every other tag and the
+image data are compared before and after, and a file that differs is restored.
 
     uv run python scripts/dates_from_filenames.py --dry-run
     uv run python scripts/dates_from_filenames.py
     uv run python scripts/dates_from_filenames.py --workers 4
 
-With --immich-url the date each file holds (written now or already there) is also set in Immich, only the
-date of the asset, through its API. The API key is read from the IMMICH_API_KEY environment variable and
+With --immich-url the date of the files written in this run is also set in Immich (only the date of the asset,
+through its API); --date-resync sets it for every dated file. The API key is read from the IMMICH_API_KEY environment variable and
 --immich-root is the folder that --root is on the server (Immich finds assets by their server-side path):
 
     uv run python scripts/dates_from_filenames.py --immich-url http://server:2283 --immich-root /mnt/photos
@@ -19,9 +23,9 @@ date of the asset, through its API. The API key is read from the IMMICH_API_KEY 
 from __future__ import annotations
 
 import argparse
-import math
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -341,26 +345,22 @@ def push_to_immich(dates: dict[Path, str], root: Path, server_root: str, url: st
     return updated, missing, failed
 
 
-def differs_from_name(existing: str, name: str) -> bool:
-    """True when the existing date disagrees with the known parts of the filename date (00 = unknown)."""
-    m = PREFIX.match(name)
-    year, month, day = existing[0:4], existing[5:7], existing[8:10]
-    return not (m[1] == year and (m[2] == "00" or m[2] == month) and (m[3] == "00" or m[3] == day))
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     p.add_argument("--dry-run", action="store_true", help="list what would happen, change nothing")
-    p.add_argument("--overwrite", action="store_true", help="also replace a DateTimeOriginal the file already has")
     p.add_argument("--workers", type=int, default=WORKERS, help=f"parallel ExifTool processes (default {WORKERS})")
     p.add_argument("--immich-url", help="also set the date of each file in Immich through its API (key in IMMICH_API_KEY)")
+    p.add_argument("--date-resync", action="store_true",
+                   help="with --immich-url: set the date in Immich for every dated file, not only the ones written in this run")
     p.add_argument("--immich-root", help="folder that --root is on the Immich server, e.g. /mnt/photos")
     args = p.parse_args(argv)
     args.workers = max(1, args.workers)
     immich_key = os.environ.get("IMMICH_API_KEY", "")
     if args.immich_url and not (args.immich_root and (immich_key or args.dry_run)):
         p.error("--immich-url needs --immich-root and the IMMICH_API_KEY environment variable")
+    if args.date_resync and not args.immich_url:
+        p.error("--date-resync needs --immich-url")
 
     logfile = Path.cwd() / f"dates_from_filenames_{datetime.now():%Y%m%d_%H%M%S}.log"
     logging.basicConfig(
@@ -372,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     jpegs = find_jpegs(args.root)
     log.info("%d JPEG files under %s%s, %d workers", len(jpegs), args.root, " (dry run)" if args.dry_run else "", args.workers)
 
-    wanted: list[tuple[Path, str]] = []
+    dated: list[Path] = []
     no_prefix = invalid = 0
     for path in jpegs:
         try:
@@ -384,43 +384,36 @@ def main(argv: list[str] | None = None) -> int:
         if value is None:
             no_prefix += 1
         else:
-            wanted.append((path, value))
+            dated.append(path)
 
-    existing = read_dates([p for p, _ in wanted], exiftool, args.workers, "read existing dates")
-    to_write: list[tuple[Path, str]] = []
-    file_dates: dict[Path, str] = {}  # the date each file holds once this run is done
-    kept = differ = 0
-    for path, value in wanted:
-        have = existing[path]
-        if have is None or args.overwrite:
-            to_write.append((path, value))
-            continue
-        kept += 1
-        file_dates[path] = have
-        if differs_from_name(have, path.name):
-            differ += 1
-            log.info("kept existing %s, differs from the filename (%s): %s", have, value[:10], path)
+    targets = assign_times(dated)
+    existing = read_dates(dated, exiftool, args.workers, "read existing dates")
+    to_write = [(p, targets[p]) for p in dated if existing[p] != targets[p]]
+    unchanged = len(dated) - len(to_write)
+    file_dates: dict[Path, str] = {p: targets[p] for p in dated if existing[p] == targets[p]}  # already correct
 
     updated = failed = 0
+    written: dict[Path, str] = {}
     if args.dry_run:
+        written = dict(to_write)
         updated = len(to_write)
-        file_dates.update(to_write)
         for path, value in to_write:
-            log.info("would update to %s: %s", value, path)
+            log.info("would update %s -> %s: %s", existing[path] or "no date", value, path)
     else:
         values = dict(to_write)
         for path, error in write_dates(to_write, exiftool, args.workers).items():
             if error is None:
                 updated += 1
-                file_dates[path] = values[path]
-                log.info("updated to %s: %s", values[path], path)
+                written[path] = values[path]
+                log.info("updated %s -> %s: %s", existing[path] or "no date", values[path], path)
             else:
                 failed += 1
                 log.error("FAILED %s: %s", path, error)
-    log.info("updated %d, kept existing %d (%d differ from the filename date), no prefix %d, invalid %d, failed %d (log: %s)",
-             updated, kept, differ, no_prefix, invalid, failed, logfile)
+    log.info("updated %d, unchanged %d, no prefix %d, invalid %d, failed %d (log: %s)",
+             updated, unchanged, no_prefix, invalid, failed, logfile)
     if args.immich_url:
-        done, missing, immich_failed = push_to_immich(file_dates, args.root, args.immich_root, args.immich_url,
+        to_push = {**file_dates, **written} if args.date_resync else written
+        done, missing, immich_failed = push_to_immich(to_push, args.root, args.immich_root, args.immich_url,
                                                       immich_key, args.workers, args.dry_run)
         log.info("immich: set %d%s, not found %d, failed %d", done, " (dry run)" if args.dry_run else "", missing, immich_failed)
         failed += immich_failed

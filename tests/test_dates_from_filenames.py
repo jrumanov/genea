@@ -148,29 +148,104 @@ def test_main_writes_dates_and_counts(tmp_path, monkeypatch, caplog):
     got = dates(full, month, approx, plain, bad, same)
     assert got[full] == "1903:09:12 12:00:00" and got[month] == "1915:02:01 12:00:00"
     assert got[approx] == "1910:01:01 12:00:00"
-    assert got[plain] is None and got[bad] is None and got[same] == "2009:11:15 13:43:12"
-    assert summary(caplog).startswith(
-        "updated 3, kept existing 1 (0 differ from the filename date), no prefix 1, invalid 1, failed 0")
+    assert got[plain] is None and got[bad] is None and got[same] == "2009:11:15 12:00:00"
+    assert summary(caplog).startswith("updated 4, unchanged 0, no prefix 1, invalid 1, failed 0")
     assert "invalid" in caplog.text and "1915_13_01-x.jpg" in caplog.text
 
 
 @needs_exiftool
-def test_existing_date_is_kept_and_counted_as_differing(tmp_path, monkeypatch, caplog):
+def test_existing_date_is_replaced_and_old_value_logged(tmp_path, monkeypatch, caplog):
     monkeypatch.chdir(tmp_path)
     p = make_jpeg(tmp_path / "root" / "2017_08_15-scan.jpg", "2022:04:16 10:38:26")
-    q = make_jpeg(tmp_path / "root" / "2016_00_00-dsc.jpg", "2016:03:30 09:45:27")  # year known only: agrees
     with caplog.at_level("INFO", logger="dates_from_filenames"):
         assert dff.main(["--root", str(tmp_path / "root")]) == 0
-    assert dates(p, q) == {p: "2022:04:16 10:38:26", q: "2016:03:30 09:45:27"}
-    assert "kept existing 2 (1 differ from the filename date)" in summary(caplog)
+    assert dates(p)[p] == "2017:08:15 12:00:00"
+    assert "2022:04:16 10:38:26 -> 2017:08:15 12:00:00" in caplog.text
 
 
 @needs_exiftool
-def test_overwrite_replaces_existing(tmp_path, monkeypatch):
+def test_unchanged_file_is_not_rewritten(tmp_path, monkeypatch, caplog):
     monkeypatch.chdir(tmp_path)
-    p = make_jpeg(tmp_path / "root" / "2017_08_15-scan.jpg", "2022:04:16 10:38:26")
-    assert dff.main(["--root", str(tmp_path / "root"), "--overwrite"]) == 0
-    assert dates(p)[p] == "2017:08:15 12:00:00"
+    p = make_jpeg(tmp_path / "root" / "2017_08_15-scan_1.jpg")
+    assert dff.main(["--root", str(tmp_path / "root")]) == 0
+    written = p.read_bytes()
+    os.utime(p, (1_000_000_000, 1_000_000_000))
+    caplog.clear()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(tmp_path / "root")]) == 0
+    assert p.read_bytes() == written and abs(p.stat().st_mtime - 1_000_000_000) < 1
+    assert summary(caplog).startswith("updated 0, unchanged 1,")
+
+
+@needs_exiftool
+def test_new_file_in_a_series_writes_only_the_changed_files(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    a, c = make_jpeg(root / "2000_02_03-deni_0541aa.jpg"), make_jpeg(root / "2000_02_03-deni_0541c.jpg")
+    other = make_jpeg(root / "2000_02_03-jakub_004.jpg")
+    assert dff.main(["--root", str(root)]) == 0
+    b = make_jpeg(root / "2000_02_03-deni_0541b.jpg")
+    caplog.clear()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root)]) == 0
+    assert dates(a, b, c, other) == {a: "2000:02:03 12:00:00", b: "2000:02:03 12:00:01",
+                                     c: "2000:02:03 12:00:02", other: "2000:02:03 12:01:00"}
+    assert summary(caplog).startswith("updated 2, unchanged 2,")  # the new part and the part that moved
+
+
+@needs_exiftool
+def test_undated_files_are_never_written(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    plain = make_jpeg(tmp_path / "root" / "1950" / "weiss_0804.jpg", "2001:02:03 04:05:06")
+    before = plain.read_bytes()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(tmp_path / "root")]) == 0
+    assert plain.read_bytes() == before
+    assert "no prefix 1" in summary(caplog)
+
+
+def test_overwrite_flag_is_gone(tmp_path):
+    with pytest.raises(SystemExit):
+        dff.main(["--root", str(tmp_path), "--overwrite"])
+
+
+def _stub_immich(monkeypatch, tmp_path):
+    pushed = {}
+    monkeypatch.setenv("IMMICH_API_KEY", "k")
+    monkeypatch.chdir(tmp_path)
+
+    def fake(dates, root, server_root, url, key, workers, dry_run):
+        pushed.update(dates)
+        return len(dates), 0, 0
+
+    monkeypatch.setattr(dff, "push_to_immich", fake)
+    return pushed
+
+
+@needs_exiftool
+def test_immich_gets_only_the_files_written_in_this_run(tmp_path, monkeypatch):
+    pushed = _stub_immich(monkeypatch, tmp_path)
+    root = tmp_path / "root"
+    old = make_jpeg(root / "2000_02_03-a_1.jpg", "2000:02:03 12:00:00")
+    new = make_jpeg(root / "2001_02_03-a_1.jpg")
+    assert dff.main(["--root", str(root), "--immich-url", "http://x", "--immich-root", "/p"]) == 0
+    assert pushed == {new: "2001:02:03 12:00:00"}
+
+
+@needs_exiftool
+def test_date_resync_pushes_every_dated_file(tmp_path, monkeypatch):
+    pushed = _stub_immich(monkeypatch, tmp_path)
+    root = tmp_path / "root"
+    old = make_jpeg(root / "2000_02_03-a_1.jpg", "2000:02:03 12:00:00")
+    new = make_jpeg(root / "2001_02_03-a_1.jpg")
+    make_jpeg(root / "undated.jpg")
+    assert dff.main(["--root", str(root), "--immich-url", "http://x", "--immich-root", "/p", "--date-resync"]) == 0
+    assert pushed == {old: "2000:02:03 12:00:00", new: "2001:02:03 12:00:00"}
+
+
+def test_date_resync_needs_immich_url(tmp_path):
+    with pytest.raises(SystemExit):
+        dff.main(["--root", str(tmp_path), "--date-resync"])
 
 
 @needs_exiftool
