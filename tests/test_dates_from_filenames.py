@@ -424,7 +424,7 @@ def test_corrupting_write_is_reverted(tmp_path, monkeypatch, caplog):
     real = dff.run_exiftool
 
     def evil(args, *a, **kw):
-        if any(str(x).startswith("-DateTimeOriginal=") for x in args):
+        if any("DateTimeOriginal=" in str(x) for x in args):
             args = ["-Make=Evil", *args]
         return real(args, *a, **kw)
 
@@ -480,3 +480,35 @@ def test_read_only_file_fails_alone(tmp_path):
         assert not (tmp_path / "ro.jpg_original").exists()
     finally:
         os.chmod(ro, 0o666)
+
+
+# ---- Review fixes
+@needs_exiftool
+def test_xmp_copy_of_the_date_and_adobe_toolkit_are_left_alone(tmp_path):
+    p = make_rich_jpeg(tmp_path / "a.jpg")
+    run_exiftool(["-overwrite_original", "-XMP-exif:DateTimeOriginal=2001:02:03 04:05:06",
+                  "-XMP-x:XMPToolkit=Adobe XMP Core 5.6-c140", str(p)])
+    before = snap(p)
+    assert before["XMP-x:XMPToolkit"].startswith("Adobe") and "XMP-exif:DateTimeOriginal" in before
+    assert dff.write_dates([(p, "1968:01:01 12:00:00")], dff.require_exiftool()) == {p: None}
+    assert snap(p) == before  # the XMP date and the toolkit tag are untouched
+    assert dff.read_dates([p], dff.require_exiftool())[p] == "1968:01:01 12:00:00"
+
+
+@needs_exiftool
+def test_locked_backup_fails_that_file_only(tmp_path, monkeypatch, caplog):
+    locked, ok = make_rich_jpeg(tmp_path / "a.jpg"), make_rich_jpeg(tmp_path / "b.jpg")
+    monkeypatch.setattr(dff.time, "sleep", lambda s: None)
+    real = Path.unlink
+
+    def unlink(self, *a, **kw):
+        if self.name == "a.jpg_original":
+            raise PermissionError("locked")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(dff.os, "chmod", lambda *a, **kw: None)
+    result = dff.write_dates([(locked, "1968:01:01 12:00:00"), (ok, "1969:01:01 12:00:00")], dff.require_exiftool())
+    assert isinstance(result[locked], OSError) and "a.jpg_original" in str(result[locked])
+    assert result[ok] is None
+    assert (tmp_path / "a.jpg_original").exists()  # kept, never lost

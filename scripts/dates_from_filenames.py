@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
@@ -150,7 +151,7 @@ class MetadataChanged(RuntimeError):
 
 
 IGNORED_GROUPS = {"ExifTool", "System", "Composite"}
-IGNORED_TAGS = {"DateTimeOriginal"}
+IGNORED_TAGS = {"ExifIFD:DateTimeOriginal"}  # the only tag a write may change; an XMP or maker-note copy is not touched
 # Tags ExifTool adds when it has to create the EXIF block of a JPEG that had none. Allowed only as additions
 # (the tag was absent before); a changed or removed tag is always a difference.
 STRUCTURE_TAGS = {
@@ -168,7 +169,7 @@ def snapshot_files(paths: list[Path], exiftool: str) -> dict[Path, dict[str, obj
         tags = {}
         for key, value in row.items():
             group, _, tag = key.partition(":")
-            if key == "SourceFile" or group in IGNORED_GROUPS or tag == "DateTimeOriginal" or key in IGNORED_TAGS:
+            if key == "SourceFile" or group in IGNORED_GROUPS or key in IGNORED_TAGS:
                 continue
             tags[key] = value
         result[Path(row["SourceFile"])] = tags
@@ -181,11 +182,22 @@ def _backup(path: Path) -> Path:
 
 def _write_args(path: Path, value: str) -> list[str]:
     # No -overwrite_original: ExifTool keeps <name>_original until the result is verified. -P keeps the mtime.
-    return ["-P", f"-DateTimeOriginal={value}", str(path)]
+    return ["-P", f"-EXIF:DateTimeOriginal={value}", str(path)]
 
 
 def _write_one(path: Path, value: str, exiftool: str) -> None:
     run_exiftool(_write_args(path, value), exiftool)
+
+
+def _retry(action, attempts: int = 4):
+    """Run action(); a file briefly locked by a scanner or indexer gets a few more tries."""
+    for n in range(attempts):
+        try:
+            return action()
+        except PermissionError:
+            if n == attempts - 1:
+                raise
+            time.sleep(0.5 * (n + 1))
 
 
 def _drop_backup(path: Path, backup: Path) -> None:
@@ -193,11 +205,15 @@ def _drop_backup(path: Path, backup: Path) -> None:
     if not backup.exists():
         return
     shutil.copymode(backup, path)
-    try:
-        backup.unlink()
-    except PermissionError:  # a read-only original was renamed to the backup
-        os.chmod(backup, 0o666)
-        backup.unlink()
+
+    def unlink() -> None:
+        try:
+            backup.unlink()
+        except PermissionError:  # a read-only original was renamed to the backup
+            os.chmod(backup, 0o666)
+            backup.unlink()
+
+    _retry(unlink)
 
 
 def _verify(items: list[tuple[Path, str]], before: dict[Path, dict[str, object]], exiftool: str) -> dict[Path, Exception | None]:
@@ -223,10 +239,13 @@ def _verify(items: list[tuple[Path, str]], before: dict[Path, dict[str, object]]
             if changed:
                 problem = MetadataChanged(f"REVERTED {path}: {', '.join(changed)} changed")
                 log.error("%s", problem)
-        if problem is None:
-            _drop_backup(path, backup)
-        elif backup.exists():
-            os.replace(backup, path)
+        try:
+            if problem is None:
+                _drop_backup(path, backup)
+            elif backup.exists():
+                _retry(lambda: os.replace(backup, path))
+        except OSError as exc:  # never lose the backup, never stop the run
+            problem = OSError(f"{path}: could not finish, the original is kept at {backup}: {exc}")
         result[path] = problem
     return result
 
