@@ -308,3 +308,98 @@ def test_overflow_clamps_to_235959_and_warns(caplog):
     assert times[files[719]] == "2000:02:03 23:59:00"
     assert times[files[720]] == "2000:02:03 23:59:59"
     assert "23:59:59" in caplog.text
+
+
+# ---- Verified write
+def make_rich_jpeg(path: Path) -> Path:
+    from PIL import ImageCms
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    Image.effect_noise((32, 32), 80).convert("RGB").save(path, "JPEG", icc_profile=icc)
+    run_exiftool(["-overwrite_original", "-Make=Canon", "-Model=EOS", "-GPSLatitude=48.1", "-GPSLatitudeRef=N",
+                  "-XMP:Title=Title", "-IPTC:Keywords=kw", "-Comment=hello", "-DateTimeOriginal=2001:02:03 04:05:06",
+                  str(path)])
+    return path
+
+
+def snap(path: Path) -> dict:
+    return dff.snapshot_files([path], dff.require_exiftool())[path]
+
+
+@needs_exiftool
+def test_write_changes_only_the_date(tmp_path):
+    p = make_rich_jpeg(tmp_path / "a.jpg")
+    os.utime(p, (1_000_000_000, 1_000_000_000))
+    before = snap(p)
+    assert before["File:ImageDataHash"] and before["IFD0:Make"] == "Canon" and "XMP-dc:Title" in before
+    assert dff.write_dates([(p, "1968:01:01 12:00:00")], dff.require_exiftool()) == {p: None}
+    assert snap(p) == before
+    assert dff.read_dates([p], dff.require_exiftool())[p] == "1968:01:01 12:00:00"
+    assert abs(p.stat().st_mtime - 1_000_000_000) < 1
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["a.jpg"]
+
+
+@needs_exiftool
+def test_corrupting_write_is_reverted(tmp_path, monkeypatch, caplog):
+    p = make_rich_jpeg(tmp_path / "a.jpg")
+    original = p.read_bytes()
+    real = dff.run_exiftool
+
+    def evil(args, *a, **kw):
+        if any(str(x).startswith("-DateTimeOriginal=") for x in args):
+            args = ["-Make=Evil", *args]
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(dff, "run_exiftool", evil)
+    result = dff.write_dates([(p, "1968:01:01 12:00:00")], dff.require_exiftool())
+    assert isinstance(result[p], dff.MetadataChanged)
+    assert p.read_bytes() == original
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["a.jpg"]
+    assert "REVERTED" in caplog.text and "Make" in caplog.text
+
+
+@needs_exiftool
+def test_stale_backup_fails_that_file_and_loses_nothing(tmp_path):
+    stale_file, ok = make_rich_jpeg(tmp_path / "a.jpg"), make_rich_jpeg(tmp_path / "b.jpg")
+    backup = tmp_path / "a.jpg_original"
+    backup.write_bytes(b"precious")
+    before = stale_file.read_bytes()
+    result = dff.write_dates([(stale_file, "1968:01:01 12:00:00"), (ok, "1969:01:01 12:00:00")], dff.require_exiftool())
+    assert isinstance(result[stale_file], Exception) and result[ok] is None
+    assert backup.read_bytes() == b"precious" and stale_file.read_bytes() == before
+
+
+@needs_exiftool
+def test_file_without_exif_block(tmp_path):
+    p = make_jpeg(tmp_path / "plain.jpg")
+    before = snap(p)
+    assert dff.write_dates([(p, "1968:01:01 12:00:00")], dff.require_exiftool()) == {p: None}
+    after = snap(p)
+    assert set(after) - set(before) <= dff.STRUCTURE_TAGS  # only the plumbing of the new EXIF block is added
+    assert {k: v for k, v in after.items() if k in before} == before
+    assert dff.read_dates([p], dff.require_exiftool())[p] == "1968:01:01 12:00:00"
+
+
+@needs_exiftool
+def test_non_ascii_name_uppercase_extension_with_backup(tmp_path):
+    p = make_rich_jpeg(tmp_path / "Šťastná ľúbica.JPG")
+    before = snap(p)
+    assert dff.write_dates([(p, "1915:02:01 12:00:00")], dff.require_exiftool()) == {p: None}
+    assert snap(p) == before
+    assert [x.name for x in tmp_path.iterdir()] == ["Šťastná ľúbica.JPG"]
+
+
+@needs_exiftool
+def test_read_only_file_fails_alone(tmp_path):
+    ro, ok = make_rich_jpeg(tmp_path / "ro.jpg"), make_rich_jpeg(tmp_path / "ok.jpg")
+    os.chmod(ro, 0o444)
+    try:
+        # the directory stays writable, so ExifTool may replace the file; accept either outcome but never damage
+        before = snap(ro)
+        result = dff.write_dates([(ro, "1968:01:01 12:00:00"), (ok, "1969:01:01 12:00:00")], dff.require_exiftool())
+        assert result[ok] is None
+        assert snap(ro) == before
+        assert not (tmp_path / "ro.jpg_original").exists()
+    finally:
+        os.chmod(ro, 0o666)

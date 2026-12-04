@@ -143,13 +143,97 @@ def read_dates(paths: list[Path], exiftool: str, workers: int = 1, label: str = 
     return result
 
 
+class MetadataChanged(RuntimeError):
+    """ExifTool changed something besides DateTimeOriginal; the file was restored."""
+
+
+IGNORED_GROUPS = {"ExifTool", "System", "Composite"}
+IGNORED_TAGS = {"DateTimeOriginal"}
+# Tags ExifTool adds when it has to create the EXIF block of a JPEG that had none. Allowed only as additions
+# (the tag was absent before); a changed or removed tag is always a difference.
+STRUCTURE_TAGS = {
+    "File:ExifByteOrder", "ExifIFD:ExifVersion", "ExifIFD:ComponentsConfiguration", "ExifIFD:ColorSpace",
+    "IFD0:XResolution", "IFD0:YResolution", "IFD0:ResolutionUnit", "IFD0:YCbCrPositioning",
+}
+
+
+def snapshot_files(paths: list[Path], exiftool: str) -> dict[Path, dict[str, object]]:
+    """Every tag of each file plus the hash of its image data, minus what a date write may change."""
+    out = run_exiftool(["-json", "-charset", "utf8", "-a", "-G1", "-s", "-all", "-ImageDataMD5",
+                        *[str(p) for p in paths]], exiftool)
+    result: dict[Path, dict[str, object]] = {}
+    for row in json.loads(out):
+        tags = {}
+        for key, value in row.items():
+            group, _, tag = key.partition(":")
+            if key == "SourceFile" or group in IGNORED_GROUPS or tag == "DateTimeOriginal" or key in IGNORED_TAGS:
+                continue
+            tags[key] = value
+        result[Path(row["SourceFile"])] = tags
+    return result
+
+
+def _backup(path: Path) -> Path:
+    return path.with_name(path.name + "_original")
+
+
+def _write_args(path: Path, value: str) -> list[str]:
+    # No -overwrite_original: ExifTool keeps <name>_original until the result is verified. -P keeps the mtime.
+    return ["-P", f"-DateTimeOriginal={value}", str(path)]
+
+
 def _write_one(path: Path, value: str, exiftool: str) -> None:
-    run_exiftool(["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path)], exiftool)
+    run_exiftool(_write_args(path, value), exiftool)
+
+
+def _drop_backup(path: Path, backup: Path) -> None:
+    """Delete the backup; the file keeps the permissions of the original (ExifTool may write a new file)."""
+    if not backup.exists():
+        return
+    shutil.copymode(backup, path)
+    try:
+        backup.unlink()
+    except PermissionError:  # a read-only original was renamed to the backup
+        os.chmod(backup, 0o666)
+        backup.unlink()
+
+
+def _verify(items: list[tuple[Path, str]], before: dict[Path, dict[str, object]], exiftool: str) -> dict[Path, Exception | None]:
+    """Per file: None when it holds its value and nothing else changed (backup removed), else restored and why."""
+    paths = [p for p, _ in items]
+    try:
+        dates = read_dates(paths, exiftool)
+        after = snapshot_files(paths, exiftool)
+    except ExifToolError as exc:
+        dates, after, error = {}, {}, exc
+    else:
+        error = None
+    result: dict[Path, Exception | None] = {}
+    for path, value in items:
+        backup = _backup(path)
+        problem: Exception | None = error
+        if problem is None and dates.get(path) != value:
+            problem = ValueError(f"DateTimeOriginal is {dates.get(path)!r} after writing, expected {value!r}")
+        elif problem is None:
+            was, now = before.get(path, {}), after.get(path, {})
+            changed = sorted(k for k in was.keys() | now.keys()
+                             if was.get(k) != now.get(k) and not (k in STRUCTURE_TAGS and k not in was))
+            if changed:
+                problem = MetadataChanged(f"REVERTED {path}: {', '.join(changed)} changed")
+                log.error("%s", problem)
+        if problem is None:
+            _drop_backup(path, backup)
+        elif backup.exists():
+            os.replace(backup, path)
+        result[path] = problem
+    return result
 
 
 def write_dates(items: list[tuple[Path, str]], exiftool: str, workers: int = 1) -> dict[Path, Exception | None]:
-    """Write each file's own value in batches, read every value back, retry misses one by one.
+    """Write each file's own value in batches and verify every file; only DateTimeOriginal may change.
 
+    ExifTool keeps <name>_original during the write. A file whose date is wrong or whose other tags or image data
+    differ is restored from it. A leftover <name>_original from an earlier run makes that file fail untouched.
     Returns None for a file that now holds the value, otherwise the exception that explains why not.
     """
     result: dict[Path, Exception | None] = {p: None for p, _ in items}
@@ -157,25 +241,36 @@ def write_dates(items: list[tuple[Path, str]], exiftool: str, workers: int = 1) 
 
     def write_chunk(chunk: list[tuple[Path, str]]) -> dict[Path, Exception]:
         failures: dict[Path, Exception] = {}
-        args: list[str] = []
+        ready = []
         for path, value in chunk:
-            args += ["-overwrite_original", "-P", f"-DateTimeOriginal={value}", str(path), "-execute"]
+            if _backup(path).exists():
+                failures[path] = FileExistsError(f"{_backup(path)} exists from an earlier run; check it and remove it")
+            else:
+                ready.append((path, value))
+        if not ready:
+            return failures
+        try:
+            before = snapshot_files([p for p, _ in ready], exiftool)
+        except ExifToolError as exc:
+            return {**failures, **{p: exc for p, _ in ready}}
+        args: list[str] = []
+        for path, value in ready:
+            args += [*_write_args(path, value), "-execute"]
         try:
             run_exiftool(args, exiftool, timeout=600)
         except ExifToolError:
-            pass  # the read-back below finds out which files did not get their date
-        got = read_dates([p for p, _ in chunk], exiftool)
-        for path, value in chunk:
-            if got.get(path) == value:
-                continue
-            try:
-                _write_one(path, value, exiftool)
-                now = read_dates([path], exiftool)[path]
-            except ExifToolError as exc:
-                failures[path] = exc
-                continue
-            if now != value:
-                failures[path] = ValueError(f"DateTimeOriginal is {now!r} after writing, expected {value!r}")
+            pass  # the verification below finds out which files did not get their date
+        for path, problem in _verify(ready, before, exiftool).items():
+            if problem is not None and not isinstance(problem, MetadataChanged):
+                value = dict(ready)[path]
+                try:  # one more try on its own
+                    _write_one(path, value, exiftool)
+                except ExifToolError as exc:
+                    problem = exc
+                else:
+                    problem = _verify([(path, value)], before, exiftool)[path]
+            if problem is not None:
+                failures[path] = problem
         return failures
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
