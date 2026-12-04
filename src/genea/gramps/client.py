@@ -213,9 +213,11 @@ def _check_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.hostname:
         return
-    if parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1"):
+    host = parsed.hostname or ""
+    if parsed.scheme == "http" and (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")):
         return
-    raise GrampsError(f"gramps_web_url must be an https:// URL (http:// only for localhost), got '{url}'")
+    raise GrampsError(
+        f"gramps_web_url must be an https:// URL (http:// only for localhost or a .local LAN name), got '{url}'")
 
 
 def open_client(kb, ged_file: str, transport: httpx.BaseTransport | None = None) -> GrampsClient:
