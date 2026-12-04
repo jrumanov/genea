@@ -23,7 +23,7 @@ from genea.gramps.client import Conflict, GrampsClient, GrampsError, open_client
 from genea.gramps.credentials import CredentialsMissing
 from genea.gramps.resolve import Resolver, Stale
 from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, default_runner, open_pr, open_review,
-                                   push_snapshots, read_from_branch, repo_of, same_tree, same_xml)
+                                   push_snapshots, read_from_branch, repo_of, same_tree, same_tree_any_eol, same_xml)
 from genea.gramps.write import SINGULAR, WriteLog, write_proposal
 from genea.tools.base import ToolContext, ToolError
 
@@ -365,7 +365,7 @@ def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTranspor
     on_main = (repo / ged_rel).read_bytes() if (repo / ged_rel).exists() else None
     xml_path = repo / ged_rel.with_suffix(".gramps")
     xml_same = now.xml is None or (xml_path.exists() and same_xml(xml_path.read_bytes(), now.xml))
-    if on_main is not None and same_tree(now.ged, on_main) and xml_same:
+    if on_main is not None and same_tree_any_eol(now.ged, on_main) and xml_same:
         return "Gramps Web matches main; no snapshot PR was opened."
     today = date.today().isoformat()
     body = "A snapshot of the tree as it is in Gramps Web. It holds no genea writes."
