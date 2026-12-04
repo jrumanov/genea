@@ -334,6 +334,8 @@ def test_immich_url_requires_root_and_key(monkeypatch):
     ("2000_02_03-jakub_004.jpg", "2000_02_03-jakub_004"),
     ("2000_02_03-adresa.jpg", "2000_02_03-adresa"),
     ("1910_00_00~-x_12b_copy.jpg", "1910_00_00~-x_12"),
+    ("1999_06_30-jakub_0038a2.jpg", "1999_06_30-jakub_0038"),
+    ("1947_00_00-selecky_0018b-k01s06.jpg", "1947_00_00-selecky_0018"),
 ])
 def test_series_key(name, expected):
     assert dff.series_key(name) == expected

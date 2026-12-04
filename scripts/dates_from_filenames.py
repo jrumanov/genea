@@ -2,7 +2,7 @@
 
 Prefix: YYYY_MM_DD, a month or day that is not known is 00, a trailing ~ marks an approximate date
 (1968_00_00-name.jpg, 1910_00_00~-name.jpg). Unknown parts become 01. Files with the same date get distinct
-times so viewers keep the filename order: a series (the name up to its last digits, deni_0541 for deni_0541aa
+times so viewers keep the filename order: a series (the name up to its first digits, deni_0541 for deni_0541aa
 and deni_0541b) gets one minute from 12:00:00 on, its parts one second each, so files can be added to a series
 later without moving another one. The filename date always replaces an existing DateTimeOriginal (the old value
 is logged) and only files whose date differs are written, so running it again after adding files is cheap.
@@ -67,17 +67,15 @@ def parse_prefix(name: str) -> str | None:
 
 
 def series_key(name: str) -> str:
-    """Date prefix plus the rest of the name cut after its last run of digits, extension dropped.
+    """Date prefix plus the rest of the name cut after its first run of digits, extension dropped.
 
-    deni_0541aa and deni_0541b are parts of one series; a name without digits is a series of its own.
+    deni_0541aa, deni_0541b and deni_0541a2-k01 are parts of one series; a name without digits is a series of its own.
     """
     m = PREFIX.match(name)
     prefix, rest = (m[0], name[m.end():]) if m else ("", name)
     rest = rest.rsplit(".", 1)[0] if "." in rest else rest
-    last = None
-    for last in re.finditer(r"\d+", rest):
-        pass
-    return prefix + (rest[:last.end()] if last else rest)
+    first = re.search(r"\d+", rest)
+    return prefix + (rest[:first.end()] if first else rest)
 
 
 def assign_times(files: list[Path]) -> dict[Path, str]:
