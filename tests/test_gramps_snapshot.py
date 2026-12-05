@@ -343,3 +343,14 @@ def test_same_xml_ignores_gzip_header():
     assert a != b and same_xml(a, b)
     assert not same_xml(a, gzip.compress(b"<database>x</database>"))
     assert same_xml(b"plain", b"plain") and not same_xml(b"plain", b"other")
+
+
+def test_same_xml_ignores_export_date_in_header():
+    import gzip
+    old = (b'<?xml version="1.0"?>\n<database xmlns="http://gramps-project.org/xml/1.7.2/">\n  <header>\n'
+           b'    <created date="2026-12-04" version="6.0.8"/>\n  </header>\n  <people/>\n</database>\n')
+    new = old.replace(b"2026-12-04", b"2026-12-05")
+    assert old != new and same_xml(gzip.compress(old), gzip.compress(new))
+    # a real change in the tree still counts, and so does a different Gramps version
+    assert not same_xml(gzip.compress(old), gzip.compress(new.replace(b"<people/>", b"<people><person/></people>")))
+    assert not same_xml(gzip.compress(old), gzip.compress(new.replace(b'version="6.0.8"', b'version="6.1.0"')))
