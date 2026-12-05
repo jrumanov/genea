@@ -417,6 +417,16 @@ def test_write_changes_only_the_date(tmp_path):
     assert sorted(x.name for x in tmp_path.iterdir()) == ["a.jpg"]
 
 
+def test_snapshot_ignores_thumbnail_offset_but_not_its_length(tmp_path, monkeypatch):
+    p = tmp_path / "a.jpg"
+    row = {"SourceFile": str(p), "IFD1:ThumbnailOffset": 321, "IFD1:ThumbnailLength": 5000,
+           "File:ImageDataHash": "x"}
+    monkeypatch.setattr(dff, "run_exiftool", lambda *a, **kw: json.dumps([row]))
+    tags = dff.snapshot_files([p], "exiftool")[p]
+    assert "IFD1:ThumbnailOffset" not in tags
+    assert tags["IFD1:ThumbnailLength"] == 5000 and tags["File:ImageDataHash"] == "x"
+
+
 @needs_exiftool
 def test_corrupting_write_is_reverted(tmp_path, monkeypatch, caplog):
     p = make_rich_jpeg(tmp_path / "a.jpg")
@@ -522,3 +532,62 @@ def test_locked_backup_fails_that_file_only(tmp_path, monkeypatch, caplog):
     assert isinstance(result[locked], OSError) and "a.jpg_original" in str(result[locked])
     assert result[ok] is None
     assert (tmp_path / "a.jpg_original").exists()  # kept, never lost
+
+
+@needs_exiftool
+def test_camera_time_on_the_filename_date_is_kept(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    phone = make_jpeg(root / "2026_05_30-09_11_50269.jpg", "2026:05:30 11:11:50")
+    run_exiftool(["-overwrite_original", "-EXIF:SubSecTimeOriginal=269", "-EXIF:OffsetTimeOriginal=+02:00", str(phone)],
+                 dff.require_exiftool())
+    scan = make_jpeg(root / "2026_05_30-scan_1.jpg", "2026:05:30 11:11:50")  # no camera tags: replaced as before
+    other_day = make_jpeg(root / "2026_05_31-09_00_00111.jpg", "2026:05:30 23:59:59")
+    run_exiftool(["-overwrite_original", "-EXIF:SubSecTimeOriginal=111", str(other_day)], dff.require_exiftool())
+    before = phone.read_bytes()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root)]) == 0
+    got = dates(phone, scan, other_day)
+    assert got[phone] == "2026:05:30 11:11:50" and phone.read_bytes() == before
+    assert got[scan].startswith("2026:05:30 12:") and got[other_day].startswith("2026:05:31 12:")
+    assert "kept camera time 2026:05:30 11:11:50" in caplog.text
+    assert "kept camera time 1" in summary(caplog)
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(tmp_path_factory, monkeypatch):
+    monkeypatch.setattr(dff, "DEFAULT_CACHE", tmp_path_factory.mktemp("cache") / "dates.json")
+
+
+@needs_exiftool
+def test_second_run_reads_no_file_and_a_changed_file_is_read_again(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    a = make_jpeg(root / "2000_02_03-a_1.jpg")
+    b = make_jpeg(root / "2000_02_03-b_1.jpg")
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root)]) == 0
+    assert "0 from the cache, 2 read" in caplog.text
+    caplog.clear()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root)]) == 0
+    assert "2 from the cache, 0 read" in caplog.text
+    # someone changes one file's date outside the script: it is read again and corrected
+    run_exiftool(["-overwrite_original", "-EXIF:DateTimeOriginal=1999:01:01 01:01:01", str(b)], dff.require_exiftool())
+    caplog.clear()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root)]) == 0
+    assert "1 from the cache, 1 read" in caplog.text and dates(a, b)[b] == "2000:02:03 12:01:00"
+
+
+@needs_exiftool
+def test_no_cache_reads_every_file_and_saves_nothing(tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    make_jpeg(root / "2000_02_03-a_1.jpg")
+    cache = tmp_path / "c.json"
+    assert dff.main(["--root", str(root), "--no-cache", "--cache", str(cache)]) == 0
+    caplog.clear()
+    with caplog.at_level("INFO", logger="dates_from_filenames"):
+        assert dff.main(["--root", str(root), "--no-cache", "--cache", str(cache)]) == 0
+    assert "0 from the cache, 1 read" in caplog.text and not cache.exists()
