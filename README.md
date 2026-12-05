@@ -346,6 +346,21 @@ A log file `tiff_to_jpeg_<time>.log` is written to the current folder. Files tha
 are skipped, and an existing file in the destination is never overwritten. Afterwards rebuild the index
 (`genea index`), because the TIFF paths it knows have moved.
 
+## Converting PNG images to JPEG
+
+`scripts/png_to_jpeg.py` does the same for PNG files: every PNG under the Photo DB becomes a JPEG next to it
+(quality 95, same pixel size, transparency flattened onto white) with all metadata copied by ExifTool. It shares the
+metadata copy and verification with `tiff_to_jpeg.py`. The verified PNG is moved to a mirror tree
+(`D:\Foto DB PNG originals` by default); on any problem the PNG stays where it is. Animated PNGs are refused.
+
+```
+uv run python scripts/png_to_jpeg.py --dry-run
+uv run python scripts/png_to_jpeg.py --workers 4
+uv run python scripts/png_to_jpeg.py --root <folder> --dest <folder>
+```
+
+A log file `png_to_jpeg_<time>.log` is written to the current folder. Afterwards rebuild the index (`genea index`).
+
 ## Dates from filenames
 
 `scripts/dates_from_filenames.py` writes the EXIF `DateTimeOriginal` of JPEGs from the date prefix of their
