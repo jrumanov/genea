@@ -146,6 +146,54 @@ def read_dates(paths: list[Path], exiftool: str, workers: int = 1, label: str = 
     return result
 
 
+def camera_timed(paths: list[Path], exiftool: str, workers: int = 1) -> set[Path]:
+    """Files whose time was written by a camera or phone (they carry a sub-second or time-zone offset tag)."""
+    found: set[Path] = set()
+    chunks = [paths[i:i + CHUNK] for i in range(0, len(paths), CHUNK)]
+
+    def read_chunk(chunk: list[Path]) -> list[dict]:
+        out = run_exiftool(["-json", "-charset", "utf8", "-EXIF:SubSecTimeOriginal", "-EXIF:OffsetTimeOriginal",
+                            *[str(p) for p in chunk]], exiftool)
+        return json.loads(out)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for rows in pool.map(read_chunk, chunks):
+            for row in rows:
+                if str(row.get("SubSecTimeOriginal") or "").strip() or str(row.get("OffsetTimeOriginal") or "").strip():
+                    found.add(Path(row["SourceFile"]))
+    return found
+
+
+DEFAULT_CACHE = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "genea" / "dates_from_filenames_cache.json"
+
+
+def load_cache(path: Path) -> dict[str, dict]:
+    """Per file: size, mtime, existing DateTimeOriginal and whether it is a camera time. Empty when unreadable."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(path: Path, cache: dict[str, dict]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        log.warning("could not save the cache %s: %s", path, exc)
+
+
+def file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
 class MetadataChanged(RuntimeError):
     """ExifTool changed something besides DateTimeOriginal; the file was restored."""
 
@@ -157,6 +205,10 @@ IGNORED_TAGS = {
     # already points past the end of the file (no hidden data exists), so it is a stale pointer, not metadata.
     # HiddenDataLength and HiddenData stay compared.
     "Sony:HiddenDataOffset",
+    # Where the embedded thumbnail starts in the file. ExifTool recomputes it whenever the EXIF block changes size,
+    # for example when it adds DateTimeOriginal to a JPEG that had none (a PNG converted to JPG). The thumbnail
+    # itself (ThumbnailLength, ThumbnailImage) stays compared.
+    "IFD1:ThumbnailOffset",
 }
 # Tags ExifTool adds when it has to create the EXIF block of a JPEG that had none. Allowed only as additions
 # (the tag was absent before); a changed or removed tag is always a difference.
@@ -373,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     p.add_argument("--dry-run", action="store_true", help="list what would happen, change nothing")
     p.add_argument("--workers", type=int, default=WORKERS, help=f"parallel ExifTool processes (default {WORKERS})")
+    p.add_argument("--cache", type=Path, help=f"file that remembers each file's existing date (default {DEFAULT_CACHE})")
+    p.add_argument("--no-cache", action="store_true", help="read every file and do not save the cache")
     p.add_argument("--immich-url", help="also set the date of each file in Immich through its API (key in IMMICH_API_KEY)")
     p.add_argument("--date-resync", action="store_true",
                    help="with --immich-url: set the date in Immich for every dated file, not only the ones written in this run")
@@ -410,10 +464,42 @@ def main(argv: list[str] | None = None) -> int:
             dated.append(path)
 
     targets = assign_times(dated)
-    existing = read_dates(dated, exiftool, args.workers, "read existing dates")
+    # The existing date of a file is read from the file only when its size or modification time is not the one
+    # the cache saw last time; the cache lives outside the photo folders.
+    cache_path = args.cache or DEFAULT_CACHE
+    cache: dict[str, dict] = {} if args.no_cache else load_cache(cache_path)
+    stamps = {p: file_stamp(p) for p in dated}
+    existing: dict[Path, str | None] = {}
+    reread: list[Path] = []
+    for path in dated:
+        hit = cache.get(str(path))
+        if hit and stamps[path] is not None and (hit.get("s"), hit.get("m")) == stamps[path]:
+            existing[path] = hit.get("d")
+        else:
+            reread.append(path)
+    existing.update(read_dates(reread, exiftool, args.workers, "read existing dates"))
+    for path in reread:
+        if stamps[path] is None:
+            cache.pop(str(path), None)
+        else:
+            cache[str(path)] = {"s": stamps[path][0], "m": stamps[path][1], "d": existing[path], "c": None}
+    log.info("existing dates: %d from the cache, %d read from the files", len(dated) - len(reread), len(reread))
     to_write = [(p, targets[p]) for p in dated if existing[p] != targets[p]]
     unchanged = len(dated) - len(to_write)
     file_dates: dict[Path, str] = {p: targets[p] for p in dated if existing[p] == targets[p]}  # already correct
+    # A phone or camera photo whose own time is already on the filename's date keeps it (the filename of such a
+    # photo carries the date; replacing the time would throw away the real capture time).
+    same_day = [p for p, value in to_write if existing[p] and existing[p][:10] == value[:10]]
+    unknown = [p for p in same_day if str(p) in cache and cache[str(p)].get("c") is None]
+    if unknown:
+        cameras = camera_timed(unknown, exiftool, args.workers)
+        for path in unknown:
+            cache[str(path)]["c"] = path in cameras
+    kept = {p for p in same_day if cache.get(str(p), {}).get("c")}
+    for path in sorted(kept):
+        file_dates[path] = existing[path]
+        log.info("kept camera time %s: %s", existing[path], path)
+    to_write = [(p, v) for p, v in to_write if p not in kept]
 
     updated = failed = 0
     written: dict[Path, str] = {}
@@ -432,8 +518,14 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 failed += 1
                 log.error("FAILED %s: %s", path, error)
-    log.info("updated %d, unchanged %d, no prefix %d, invalid %d, failed %d (log: %s)",
-             updated, unchanged, no_prefix, invalid, failed, logfile)
+        for path, value in written.items():  # the write changed size and maybe mtime: remember what we wrote
+            stamp = file_stamp(path)
+            if stamp is not None:
+                cache[str(path)] = {"s": stamp[0], "m": stamp[1], "d": value, "c": cache.get(str(path), {}).get("c")}
+    if not args.no_cache:
+        save_cache(cache_path, cache)
+    log.info("updated %d, unchanged %d, no prefix %d, invalid %d, failed %d, kept camera time %d (log: %s)",
+             updated, unchanged, no_prefix, invalid, failed, len(kept), logfile)
     if args.immich_url:
         to_push = {**file_dates, **written} if args.date_resync else written
         done, missing, immich_failed = push_to_immich(to_push, args.root, args.immich_root, args.immich_url,
