@@ -137,6 +137,11 @@ def _created_person(p: Proposal) -> str | None:
     return next((o.handle for o in p.written.objects if o.kind == "people" and o.created), None)
 
 
+def _title(ged_rel: Path, text: str) -> str:
+    """A PR title that names the tree, so a list of PRs shows which tree each one changed."""
+    return f"[{ged_rel.stem}] {text}"
+
+
 def _body(analysis: Analysis, written: list[Proposal], stale: dict[str, str], failed: dict[str, str]) -> str:
     out = []
     for p in written:
@@ -205,7 +210,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
             raise ToolError(f"The write stopped ({type(exc).__name__}: {exc}) after {ids} were written to Gramps "
                             f"Web; they are recorded. Run `genea snapshot {analysis.ged_file}` for the PR.") from exc
         if written:
-            title = f"genea: {analysis.name} ({len(written)} changes)"
+            title = _title(plan.ged_rel, f"genea: {analysis.name} ({len(written)} changes)")
             try:
                 after = _exports(ctx, client)
                 if analysis.review is not None:
@@ -246,7 +251,7 @@ def open_review_pr(ctx: ToolContext, name: str, run: Runner = default_runner) ->
             "decide each conflict, then run `genea analysis apply` to write what remains to Gramps Web.")
     try:
         branch, pr = open_review(repo, ged_rel, name, bundle_rel, render_bundle(analysis), diff,
-                                 f"genea review: {name}", body, run)
+                                 _title(ged_rel, f"genea review: {name}"), body, run)
     except SnapshotError as exc:
         raise ToolError(f"No review PR was opened: {exc}") from exc
     analysis.review = Review(branch=branch, pr=pr, file=bundle_rel.as_posix())
@@ -340,7 +345,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
                 body += f"\n\nNot undone: {failed[p.id]}."
             try:
                 pr = open_pr(repo, ged_rel, name, before, _exports(ctx, client), body,
-                             f"genea: undo {name} {proposal_id}", run)
+                             _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The snapshot PR failed: {exc}"
     write_report(ctx, analysis)
@@ -372,7 +377,7 @@ def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTranspor
     # `before` is main itself, so open_pr makes only the one snapshot commit
     try:
         url = open_pr(repo, ged_rel, "snapshot", Exports(ged=on_main or b"", xml=None), now, body,
-                      f"Snapshot {today} from Gramps Web", run)
+                      _title(ged_rel, f"Snapshot {today} from Gramps Web"), run)
     except SnapshotError as exc:
         raise ToolError(str(exc)) from exc
     return f"Snapshot PR: {url}"

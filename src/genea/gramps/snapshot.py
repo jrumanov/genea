@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -92,13 +93,18 @@ def same_tree_any_eol(a: bytes, b: bytes) -> bool:
 
 
 def same_xml(a: bytes, b: bytes) -> bool:
-    """Equal after gunzip: the gzip header carries the export time, so raw bytes differ on every export."""
+    """Equal after gunzip and without the export date.
+
+    The gzip header carries the export time, and the XML header's <created date="..."/> carries the
+    export day, so neither is a change of the tree. The Gramps version attribute still counts.
+    """
 
     def plain(data: bytes) -> bytes:
         try:
-            return gzip.decompress(data)
+            data = gzip.decompress(data)
         except (OSError, EOFError):
-            return data
+            pass
+        return re.sub(rb'(<created\s+date=")[^"]*(")', rb"\1\2", data, count=1)
 
     return plain(a) == plain(b)
 

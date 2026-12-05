@@ -179,7 +179,7 @@ def test_apply_writes_and_opens_pr(ctx, fake, run, prs, repo):
     p = _proposal(ctx, name, pid)
     assert p.status == "written" and p.written.pr == PR_URL
     assert p.written.objects[0].handle == _event_handle("@I3@", "BIRT")
-    assert prs[-1][prs[-1].index("--title") + 1] == f"genea: {name} (1 changes)"
+    assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: {name} (1 changes)"
     body = _body(prs)
     assert f"- {pid}: Update the event" in body and "Why: the register says so" in body
     assert "Evidence: [docs/zapis.txt]" in body
@@ -342,7 +342,7 @@ def test_undo_restores_and_reactivates(ctx, fake, run, prs):
     assert fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] == to_gramps_date("1 JAN 1878")
     p = _proposal(ctx, name, pid)
     assert p.status == "active" and p.written is None
-    assert prs[-1][prs[-1].index("--title") + 1] == f"genea: undo {name} {pid}"
+    assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: undo {name} {pid}"
 
 
 def test_undo_new_person_newest_first(ctx, fake, run):
@@ -424,7 +424,7 @@ def test_family_proposal_cannot_be_checked_in_the_index(ctx, fake, run):
 
 def test_snapshot_only(ctx, fake, run, prs, repo):
     assert snapshot_only(ctx, GED, fake.transport, run).endswith(PR_URL)
-    assert prs[-1][prs[-1].index("--title") + 1].endswith(" from Gramps Web")
+    assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] Snapshot {snapshot._today()} from Gramps Web"
     assert "no genea writes" in _body(prs)
     assert git(repo, "log", "--format=%s", "-1", f"genea/{snapshot._today()}-snapshot").strip().endswith(
         "from Gramps Web")
@@ -579,6 +579,7 @@ def test_open_review_pr_saves_the_review(ctx, repo, run, prs):
     assert review.branch.endswith(f"{name}-review")
     assert "### p-1:" in git(repo, "show", f"{review.branch}:{review.file}")
     assert len(prs) == 1 and git(repo, "branch", "--show-current").strip() == "main"
+    assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea review: {name}"
 
 
 def test_apply_from_review_withdraws_dropped(ctx, fake, run, repo, prs):
@@ -604,7 +605,7 @@ def test_apply_from_review_withdraws_dropped(ctx, fake, run, repo, prs):
     result = _apply(ctx, name, fake, run)
     assert result.written == [first] and len(prs) == 1 and result.pr == PR_URL
     branch = store.load(ctx.kb, name).review.branch
-    assert git(repo, "log", "--format=%s", f"origin/{branch}").splitlines()[0] == "genea: " + name + " (1 changes)"
+    assert git(repo, "log", "--format=%s", f"origin/{branch}").splitlines()[0] == "[tree] genea: " + name + " (1 changes)"
     assert _proposal(ctx, name, first).written.pr == PR_URL
 
 
