@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ from genea.exiftool import run_exiftool  # noqa: E402
 DEFAULT_ROOT = Path(r"D:\Foto DB")
 log = logging.getLogger("write_entry_regions")
 
+RECT_TOLERANCE = 0.0015  # boxes are written with 3 decimals; digiKam rounds differently
 SAFE_SUFFIXES = (".jpg", ".jpeg")  # the only image types the apply step touches
 TEMP_SUFFIX = ".eg-tmp"
 MANIFEST = "manifest.jsonl"
@@ -79,21 +81,35 @@ def parse_entry_region(md_text: str) -> tuple[float, float, float, float] | None
     return x, y, w, h
 
 
+# One register book word: rodny / krstny / krsny / rodny_krstny / svadobny / sobasny / umrtny, then 'zaznam'.
+# Matched on an accent-folded copy of the stem, with '-' or '_' as separators ('rodny-zaznam' is a typo seen in the archive).
+_BOOK_WORD = re.compile(r"(?:^|(?<=[-_]))(?:rodny[-_](?:krstny|krsny)|rodny|krstny|krsny|svadobny|sobasny|umrtny)[-_]zaznam",
+                        re.IGNORECASE)
+
+
+def _fold(text: str) -> str:
+    """Lower-case-able copy of the same length with accents removed (so indexes stay valid)."""
+    return "".join(unicodedata.normalize("NFD", c)[0] for c in text)
+
+
 def names_from_filename(stem: str) -> list[str]:
-    """Names of the file name convention `<date>-<Surname>_<Given>[-<Surname2>_<Given2>]-<book>[_suffix]`."""
-    for book in BOOKS:
-        m = re.search(rf"-{book}(_[A-Za-z0-9]+)?$", stem)
-        if m:
-            head = stem[:m.start()]
-            break
-    else:
+    """Names of the file name convention `<date>-<Surname>_<Given>[-<Surname2>_<Given2>]-<book>[_suffix]`.
+
+    Returns [] whenever the label would be unreliable: no or several book words, a part that is not
+    'Surname_Given' (a lone word, a digit), or a suffix with a space other than ' - Copy'."""
+    matches = list(_BOOK_WORD.finditer(_fold(stem)))
+    if len(matches) != 1:
         return []
-    parts = [p.strip() for p in head.split("-")]
+    m = matches[0]
+    suffix = stem[m.end():]
+    if " " in re.sub(r"^ - Copy(?: \(\d+\))?$", "", suffix):
+        return []
+    head = stem[:m.start()]
+    parts = [p.strip() for p in head.replace("_-", "-").split("-")]
     parts = [p for p in parts if p and not re.fullmatch(r"[0-9_]+", p)]  # dates, wherever they sit
-    # anything that is not 'Surname_Given' (a book token, a lone word, a digit) makes the label unreliable
-    if not parts or any("_" not in p or re.search(r"[0-9]", p) or any(b in p for b in BOOKS) for p in parts):
+    if not parts or any("_" not in p or re.search(r"[0-9]", p) for p in parts):
         return []
-    return [p.replace("_", " ") for p in parts]
+    return [p.replace("_", " ").strip() for p in parts]
 
 
 def find_image(md: Path) -> Path | None:
@@ -131,11 +147,11 @@ def snapshot(image: Path, exiftool: str) -> dict:
     return json.loads(run_exiftool(["-j", "-a", "-G1", "-s", "-struct", str(image)], exiftool))[0]
 
 
-def comparable(snap: dict) -> dict:
+def comparable(snap: dict, extra_exempt: tuple[str, ...] = ()) -> dict:
     """A snapshot without what a region write may legitimately change: the MP regions themselves,
-    file system fields and ExifTool's bookkeeping. Everything else must stay identical."""
+    file system fields and ExifTool's bookkeeping (plus extra_exempt prefixes). Everything else must stay identical."""
     return {k: v for k, v in snap.items()
-            if k != "SourceFile" and not k.startswith(_EXEMPT_PREFIXES) and k not in _EXEMPT_KEYS
+            if k != "SourceFile" and not k.startswith(_EXEMPT_PREFIXES + extra_exempt) and k not in _EXEMPT_KEYS
             and not k.startswith("XMP-MP:")}
 
 
@@ -164,11 +180,17 @@ def _write_regions(path: Path, merged: list[dict[str, str]], exiftool: str, tool
     run_exiftool(args + [str(path)], exiftool)
 
 
-def safe_write(image: Path, merged: list[dict[str, str]], exiftool: str, backup_dir: Path, rel: Path) -> None:
-    """Write the MP regions without touching anything else.
+def _expect(condition: bool, what: str, image: Path) -> None:
+    if not condition:
+        raise RuntimeError(f"verification failed, {what}: {image}")
 
-    Works on a temp copy; the original is replaced only after the copy passed three checks (image data
-    hash, all other metadata, expected regions) and a byte-identical backup exists. Any failure leaves
+
+def _safe_rewrite(image: Path, exiftool: str, backup_dir: Path, rel: Path, write, check,
+                  extra_exempt: tuple[str, ...] = ()) -> None:
+    """Change an image's metadata without touching anything else.
+
+    `write(tmp, toolkit)` changes a temp copy; the original is replaced only after the copy passed the checks
+    (image data hash, all other metadata, `check(tmp)`) and a byte-identical backup exists. Any failure leaves
     the original as it was."""
     backup = backup_dir / rel
     tmp = image.with_name(image.name + TEMP_SUFFIX)
@@ -180,19 +202,16 @@ def safe_write(image: Path, merged: list[dict[str, str]], exiftool: str, backup_
     sha_before = _sha256(image)
     pixels = image_hash(image, exiftool)
     raw = snapshot(image, exiftool)
-    before, toolkit = comparable(raw), raw.get(TOOLKIT)
+    before, toolkit = comparable(raw, extra_exempt), raw.get(TOOLKIT)
     try:
         shutil.copy2(image, tmp)
-        _write_regions(tmp, merged, exiftool, toolkit)
-        if image_hash(tmp, exiftool) != pixels:
-            raise RuntimeError(f"verification failed, image data changed: {image}")
-        after = comparable(snapshot(tmp, exiftool))
+        write(tmp, toolkit)
+        _expect(image_hash(tmp, exiftool) == pixels, "image data changed", image)
+        after = comparable(snapshot(tmp, exiftool), extra_exempt)
         if toolkit is None:
             after.pop(TOOLKIT, None)  # the image had no XMP at all, so ExifTool legitimately adds its stamp
-        if after != before:
-            raise RuntimeError(f"verification failed, other metadata changed: {image}")
-        if _existing_regions(tmp, exiftool) != merged:
-            raise RuntimeError(f"verification failed, regions are not as expected: {image}")
+        _expect(after == before, "other metadata changed", image)
+        check(tmp)
         backup.parent.mkdir(parents=True, exist_ok=True)
         with open(image, "rb") as src, open(backup, "xb") as dst:  # 'x': never overwrite a backup
             shutil.copyfileobj(src, dst)
@@ -213,11 +232,38 @@ def safe_write(image: Path, merged: list[dict[str, str]], exiftool: str, backup_
                             ensure_ascii=False) + "\n")
 
 
-def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None) -> str:
-    """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle.
+def safe_write(image: Path, merged: list[dict[str, str]], exiftool: str, backup_dir: Path, rel: Path) -> None:
+    """Write the MP regions (see _safe_rewrite)."""
+    _safe_rewrite(image, exiftool, backup_dir, rel,
+                  write=lambda tmp, toolkit: _write_regions(tmp, merged, exiftool, toolkit),
+                  check=lambda tmp: _expect(_existing_regions(tmp, exiftool) == merged,
+                                            "regions are not as expected", image))
 
-    Existing MP entries (digiKam keeps its people there) are all kept; only entries that have a
-    rectangle and a name of this file are ours and get replaced. Writing needs a backup_dir."""
+
+def _rect_of(value: str) -> tuple[float, float, float, float]:
+    x, y, w, h = (float(v) for v in value.split(","))
+    return x, y, w, h
+
+
+def _close(a, b, tol: float = RECT_TOLERANCE) -> bool:
+    return all(abs(p - q) <= tol for p, q in zip(a, b))
+
+
+def _ours(existing: list[dict[str, str]], names: list[str]) -> list[dict[str, str]]:
+    """The entries this script writes: a rectangle and a name of the file."""
+    return [r for r in existing if "Rectangle" in r and r.get("PersonDisplayName") in names]
+
+
+def _same_box(ours: list[dict[str, str]], names: list[str], rect) -> bool:
+    try:
+        return (sorted(r["PersonDisplayName"] for r in ours) == sorted(names)
+                and all(_close(_rect_of(r["Rectangle"]), rect) for r in ours))
+    except ValueError:
+        return False
+
+
+def _prepare(md: Path, exiftool: str):
+    """Shared checks: (rect, image, names) or a skip/no_region message string."""
     rect = parse_entry_region(md.read_text(encoding="utf-8-sig"))
     if rect is None:
         return "no_region"
@@ -232,16 +278,136 @@ def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None
     orientation = _orientation(image, exiftool)
     if orientation not in (None, 1):
         return f"skipped:image is stored rotated (EXIF orientation {orientation}), the box would not match"
+    return rect, image, names
+
+
+def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
+            force: bool = False) -> str:
+    """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle.
+
+    Existing MP entries (digiKam keeps its people there) are all kept; only entries that have a
+    rectangle and a name of this file are ours and get replaced. A box that no longer matches the .md was
+    edited outside (digiKam): it is left alone unless force. Writing needs a backup_dir."""
+    prepared = _prepare(md, exiftool)
+    if isinstance(prepared, str):
+        return prepared
+    rect, image, names = prepared
     existing = _existing_regions(image, exiftool)
-    kept = [r for r in existing if not ("Rectangle" in r and r.get("PersonDisplayName") in names)]
+    ours = _ours(existing, names)
+    if ours:
+        if _same_box(ours, names, rect):
+            return "unchanged"
+        if not force:
+            return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
+                    "--sync-back takes the image box over, --force-from-md overwrites it")
+    kept = [r for r in existing if r not in ours]
     merged = kept + [{"PersonDisplayName": name, "Rectangle": _rectangle(rect)} for name in names]
-    if existing == merged:
-        return "unchanged"
     if apply:
         if backup_dir is None:
             raise ValueError("a backup_dir is required to write")
         safe_write(image, merged, exiftool, backup_dir, image.relative_to(root) if root else Path(image.name))
     return "written"
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else ([value] if value else [])
+
+
+def _read_mwg(image: Path, exiftool: str) -> dict:
+    return json.loads(run_exiftool(["-j", "-struct", "-XMP-mwg-rs:RegionInfo", str(image)], exiftool))[0].get("RegionInfo") or {}
+
+
+def _faces_to_drop(info: dict, names: list[str], rect) -> list[int]:
+    """Indexes of the MWG faces digiKam added for our box: a Face with a name of this file and the same area."""
+    drop = []
+    for i, reg in enumerate(_as_list(info.get("RegionList"))):
+        area = reg.get("Area") or {}
+        if reg.get("Type") == "Face" and reg.get("Name") in names and all(k in area for k in "XYWH"):
+            top_left = (area["X"] - area["W"] / 2, area["Y"] - area["H"] / 2, area["W"], area["H"])
+            if _close(top_left, rect, 0.003):
+                drop.append(i)
+    return drop
+
+
+def _ex_value(value) -> str:
+    """A nested value in ExifTool's structure syntax."""
+    if isinstance(value, dict):
+        return "{%s}" % ",".join(f"{k}={_ex_value(v)}" for k, v in value.items())
+    if isinstance(value, list):
+        return "[%s]" % ",".join(_ex_value(v) for v in value)
+    return escape_struct(str(value))
+
+
+def _remove_faces(path: Path, drop: set[int], exiftool: str, toolkit: str | None = None) -> None:
+    info = _read_mwg(path, exiftool)
+    keep = [r for i, r in enumerate(_as_list(info.get("RegionList"))) if i not in drop]
+    arg = f"-XMP-mwg-rs:RegionInfo={_ex_value({**info, 'RegionList': keep})}" if keep else "-XMP-mwg-rs:RegionInfo="
+    args = ["-overwrite_original", "-struct", arg]
+    if toolkit is not None:
+        args.append(f"-{TOOLKIT}={toolkit}")
+    run_exiftool(args + [str(path)], exiftool)
+
+
+def _backup_file(path: Path, backup_dir: Path, rel: Path) -> None:
+    backup = backup_dir / rel
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "rb") as src, open(backup, "xb") as dst:  # 'x': never overwrite a backup
+        shutil.copyfileobj(src, dst)
+    shutil.copystat(path, backup)
+
+
+def _set_region_line(md: Path, rect) -> None:
+    """Replace only the numbers of the Entry region line; BOM, line endings and everything else stay."""
+    text = md.read_bytes().decode("utf-8")
+    new, n = re.subn(r"(?m)^([ \t]*)Entry region:[^\r\n]*",
+                     lambda m: m.group(1) + "Entry region: x=%.3f y=%.3f w=%.3f h=%.3f" % tuple(rect), text, count=1)
+    if n != 1:
+        raise RuntimeError(f"no Entry region line to update in {md}")
+    md.write_bytes(new.encode("utf-8"))
+
+
+def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None) -> str:
+    """Take a box that was adjusted in digiKam over into the .md and remove the face region digiKam added.
+
+    "synced", "unchanged", "no_region" or "skipped:<reason>". The image is changed first (verified, backed up),
+    then the .md (backed up). digiKam's person tags and everything else in the image stay as they are."""
+    prepared = _prepare(md, exiftool)
+    if isinstance(prepared, str):
+        return prepared
+    md_rect, image, names = prepared
+    existing = _existing_regions(image, exiftool)
+    ours = _ours(existing, names)
+    if not ours:
+        return "skipped:there is no box of ours in the image"
+    try:
+        rects = [_rect_of(r["Rectangle"]) for r in ours]
+    except ValueError:
+        return "skipped:the box in the image cannot be read"
+    if any(not _close(r, rects[0]) for r in rects):
+        return "skipped:the boxes of this file's people differ from each other"
+    box = rects[0]
+    info = _read_mwg(image, exiftool)
+    drop = _faces_to_drop(info, names, box)
+    md_differs = not _close(box, md_rect)
+    if not md_differs and not drop:
+        return "unchanged"
+    if apply:
+        if backup_dir is None:
+            raise ValueError("a backup_dir is required to write")
+        rel = image.relative_to(root) if root else Path(image.name)
+        if drop:
+            keep = [r for i, r in enumerate(_as_list(info.get("RegionList"))) if i not in set(drop)]
+            _safe_rewrite(
+                image, exiftool, backup_dir, rel,
+                write=lambda tmp, toolkit: _remove_faces(tmp, set(drop), exiftool, toolkit),
+                check=lambda tmp: (_expect(_existing_regions(tmp, exiftool) == existing, "MP regions changed", image),
+                                   _expect(_as_list(_read_mwg(tmp, exiftool).get("RegionList")) == keep,
+                                           "MWG regions are not as expected", image)),
+                extra_exempt=("XMP-mwg-rs:",))
+        if md_differs:
+            _backup_file(md, backup_dir, md.relative_to(root) if root else Path(md.name))
+            _set_region_line(md, box)
+    return "synced"
 
 
 def restore(backup_dir: Path, root: Path, apply: bool) -> dict[str, int]:
@@ -288,6 +454,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--backup-dir", type=Path, help="where originals are copied before they are changed "
                    "(required with --apply; must be outside --root; never overwritten)")
     p.add_argument("--limit", type=positive_int, help="handle only the first N files that have an Entry region line")
+    p.add_argument("--sync-back", action="store_true", help="take boxes adjusted in digiKam over into the .md files and "
+                   "remove the face regions digiKam added (dry run unless --apply)")
+    p.add_argument("--force-from-md", action="store_true",
+                   help="overwrite a box that was edited in the image with the one from the .md")
     p.add_argument("--restore", action="store_true",
                    help="put the originals from --backup-dir back (dry run unless --apply)")
     p.add_argument("--workers", type=positive_int, default=1, help="files handled in parallel (default 1)")
@@ -314,11 +484,13 @@ def main(argv: list[str] | None = None) -> int:
         mds = [m for m in mds if _has_region_line(m)][:args.limit]
     log.info("%d .md files under %s%s", len(mds), args.root, "" if args.apply else " (dry run, use --apply to write)")
 
-    counts = {"written": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
+    counts = {"written": 0, "synced": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
 
     def work(md: Path):
         try:
-            return md, process(md, exiftool, args.apply, args.backup_dir, args.root)
+            if args.sync_back:
+                return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root)
+            return md, process(md, exiftool, args.apply, args.backup_dir, args.root, args.force_from_md)
         except Exception as exc:  # one bad file must not stop the batch
             return md, exc
 
@@ -336,15 +508,15 @@ def main(argv: list[str] | None = None) -> int:
                 log.warning("%s: %s", result, md)
             else:
                 counts[result] += 1
-                if result == "written":
-                    log.info("%s: %s", "written" if args.apply else "would write", md)
+                if result in ("written", "synced"):
+                    log.info("%s: %s", result if args.apply else "would " + ("write" if result == "written" else "sync"), md)
     except KeyboardInterrupt:
         interrupted = True
         log.warning("interrupted: finishing the files in progress, the rest stay untouched")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    log.info("written %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
-             counts["written"], counts["unchanged"], counts["no_region"], counts["skipped"],
+    log.info("written %d, synced %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
+             counts["written"], counts["synced"], counts["unchanged"], counts["no_region"], counts["skipped"],
              counts["failed"], logfile)
     return 1 if counts["failed"] or interrupted else 0
 
