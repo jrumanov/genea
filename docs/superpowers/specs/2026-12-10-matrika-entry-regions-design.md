@@ -59,3 +59,10 @@ Exact flag names and log format (follow `png_to_jpeg.py`); tests
 ## Open / later
 Backfill (C) for existing `.md`; census sheets and generic documents; a per-person keyword so Immich
 search finds the page (Immich shows no box by design).
+
+## Known limitation (found 2026-12-10, real digiKam test)
+If digiKam saves metadata into an image that carries our MP box (any edit with "write metadata
+to file" on), it adds an MWG region `Type=Face` with the same name and rectangle. Immich would then
+create a person from it, and genea's index would read it as a face. Decision (user): accept; boxed
+matriky are simply not edited in digiKam. Never run digiKam with write-back on for them. If this
+ever bites: remove the MWG face with ExifTool, or switch to the keyword-only option.

@@ -3,6 +3,9 @@
 The box goes into XMP-MP:RegionInfoMP (digiKam shows it, Immich ignores it, so no people are
 created there). MWG regions (faces) are never touched.
 
+WARNING: do not edit boxed images in digiKam with metadata write-back on: digiKam then adds an
+MWG face region with the same name, and Immich turns that into a person.
+
     uv run python scripts/write_entry_regions.py --root "D:\\Foto DB"          # dry run
     uv run python scripts/write_entry_regions.py --root "D:\\Foto DB" --apply
 """
