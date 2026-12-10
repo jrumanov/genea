@@ -6,8 +6,15 @@ created there). MWG regions (faces) are never touched.
 WARNING: do not edit boxed images in digiKam with metadata write-back on: digiKam then adds an
 MWG face region with the same name, and Immich turns that into a person.
 
-    uv run python scripts/write_entry_regions.py --root "D:\\Foto DB"          # dry run
-    uv run python scripts/write_entry_regions.py --root "D:\\Foto DB" --apply
+    uv run python scripts/write_entry_regions.py --root "D:\Foto DB"                      # dry run, writes nothing
+    uv run python scripts/write_entry_regions.py --root "D:\Foto DB" --apply --limit 5 \
+        --backup-dir "D:\Foto DB entry-region backup"                                   # trial on the first 5
+    uv run python scripts/write_entry_regions.py --root "D:\Foto DB" --restore --backup-dir "..." [--apply]
+
+Safety of --apply: each image is changed on a temp copy; the original is replaced only after the copy keeps
+the same image data hash and the same value for every other tag, and a byte-identical backup exists in
+--backup-dir (outside --root, never overwritten, manifest.jsonl lists every change). Only JPEGs with
+orientation 1 are touched; file times are kept. Any failed check leaves the original as it was.
 """
 
 from __future__ import annotations
