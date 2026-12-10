@@ -565,21 +565,40 @@ def _set_region_line(md: Path, rect) -> None:
     md.write_bytes(new.encode("utf-8"))
 
 
-def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
-              names_override: list[str] | None = None) -> str:
-    """Take a box that was adjusted in digiKam over into the .md and remove the face region digiKam added.
+def _remove_region_line(md: Path) -> None:
+    """Remove the Entry region line and the blank line after it; BOM, line endings and everything else stay."""
+    text = md.read_bytes().decode("utf-8")
+    new, n = re.subn(r"(?m)^[ \t]*Entry region:[^\r\n]*(?:\r?\n){1,2}", lambda m: "", text, count=1)
+    if n != 1:
+        raise RuntimeError(f"no Entry region line to remove in {md}")
+    md.write_bytes(new.encode("utf-8"))
 
-    "synced", "unchanged", "no_region" or "skipped:<reason>". The image is changed first (verified, backed up),
-    then the .md (backed up). digiKam's person tags and everything else in the image stay as they are."""
+
+def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
+              names_override: list[str] | None = None, written_before: set[str] | None = None) -> str:
+    """Take over what was done to a box in digiKam.
+
+    "synced" (a box you adjusted, even renamed: its rectangle goes into the .md and the face region digiKam added
+    is removed), "removed" (the box is gone from the image although it was written earlier: its Entry region line
+    is removed from the .md), "unchanged", "no_region" or "skipped:<reason>". The image is changed first (verified,
+    backed up), then the .md (backed up). digiKam's person tags and everything else in the image stay as they are."""
     prepared = _prepare(md, exiftool, names_override)
     if isinstance(prepared, str):
         return prepared
     md_rect, image, names = prepared
     existing = _existing_regions(image, exiftool)
     names = names + [label for label in _labels_for(image, names, exiftool, _record_year(md.stem)) if label not in names]
-    ours = _ours(existing, names)
+    ours = _ours(existing, names) or _boxes_at(existing, md_rect)  # by name, else by position (digiKam renames boxes)
+    rel = image.relative_to(root) if root else Path(image.name)
     if not ours:
-        return "skipped:there is no box of ours in the image"
+        if not (written_before and rel.as_posix().lower() in written_before):
+            return "skipped:there is no box of ours in the image and none was written earlier"
+        if apply:
+            if backup_dir is None:
+                raise ValueError("a backup_dir is required to write")
+            _backup_file(md, backup_dir, md.relative_to(root) if root else Path(md.name))
+            _remove_region_line(md)
+        return "removed"
     try:
         rects = [_rect_of(r["Rectangle"]) for r in ours]
     except ValueError:
@@ -588,14 +607,13 @@ def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = No
         return "skipped:the boxes of this file's people differ from each other"
     box = rects[0]
     info = _read_mwg(image, exiftool)
-    drop = _faces_to_drop(info, names, box)
+    drop = _faces_to_drop(info, names + [r.get("PersonDisplayName", "") for r in ours], box)
     md_differs = not _close(box, md_rect)
     if not md_differs and not drop:
         return "unchanged"
     if apply:
         if backup_dir is None:
             raise ValueError("a backup_dir is required to write")
-        rel = image.relative_to(root) if root else Path(image.name)
         if drop:
             keep = [r for i, r in enumerate(_as_list(info.get("RegionList"))) if i not in set(drop)]
             _safe_rewrite(
@@ -704,14 +722,15 @@ def main(argv: list[str] | None = None) -> int:
         mds = [m for m in mds if _has_region_line(m)][:args.limit]
     log.info("%d .md files under %s%s", len(mds), args.root, "" if args.apply else " (dry run, use --apply to write)")
 
-    counts = {"written": 0, "synced": 0, "relabelled": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
+    counts = {"written": 0, "synced": 0, "removed": 0, "relabelled": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
 
     def work(md: Path):
         try:
             if args.relabel:
                 return md, relabel(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()))
             if args.sync_back:
-                return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()))
+                return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()),
+                                     written_before)
             return md, process(md, exiftool, args.apply, args.backup_dir, args.root, args.force_from_md,
                                overrides.get(md.resolve()), written_before)
         except Exception as exc:  # one bad file must not stop the batch
@@ -731,16 +750,16 @@ def main(argv: list[str] | None = None) -> int:
                 log.warning("%s: %s", result, md)
             else:
                 counts[result] += 1
-                if result in ("written", "synced", "relabelled"):
-                    verb = {"written": "write", "synced": "sync", "relabelled": "relabel"}[result]
+                if result in ("written", "synced", "relabelled", "removed"):
+                    verb = {"written": "write", "synced": "sync", "relabelled": "relabel", "removed": "remove the line of"}[result]
                     log.info("%s: %s", result if args.apply else "would " + verb, md)
     except KeyboardInterrupt:
         interrupted = True
         log.warning("interrupted: finishing the files in progress, the rest stay untouched")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    log.info("written %d, synced %d, relabelled %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
-             counts["written"], counts["synced"], counts["relabelled"], counts["unchanged"], counts["no_region"], counts["skipped"],
+    log.info("written %d, synced %d, removed %d, relabelled %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
+             counts["written"], counts["synced"], counts["removed"], counts["relabelled"], counts["unchanged"], counts["no_region"], counts["skipped"],
              counts["failed"], logfile)
     return 1 if counts["failed"] or interrupted else 0
 

@@ -211,3 +211,59 @@ def test_relabel_copes_with_a_name_only_entry_that_has_the_same_name(tmp_path):
 ])
 def test_match_tag_given_name_variants_and_years(name, tags, year, expected):
     assert wer.match_tag(name, tags, year) == expected
+
+
+# ---- sync: renamed boxes and removed boxes ----
+
+def _boxed(tmp_path, tags=("Jakub/Pandi Barbora 1810",)):
+    root = tmp_path / "r"
+    md, jpg = make(root, "1810_06_09-Pandi_Borbala-rodny_zaznam", list(tags))
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk", root=root) == "written"
+    return root, md, jpg
+
+
+@needs_exiftool
+def test_sync_back_takes_over_a_box_the_user_renamed_and_resized(tmp_path):
+    root, md, jpg = _boxed(tmp_path)
+    run_exiftool(["-overwrite_original", "-struct",
+                  "-XMP-MP:RegionInfoMP={Regions=[{PersonDisplayName=Somebody Else 1810,Rectangle=%s}]}" % wer.escape_struct("0.1, 0.38, 0.6, 0.09"),
+                  "-XMP-mwg-rs:RegionInfo={AppliedToDimensions={H=30,W=40,Unit=pixel},RegionList=[{Area={H=0.09,W=0.6,X=0.4,Y=0.425,"
+                  "Unit=normalized},Name=Somebody Else 1810,Type=Face}]}", str(jpg)], EXE)
+    assert wer.sync_back(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root) == "synced"
+    assert wer.parse_entry_region(md.read_text(encoding="utf-8")) == pytest.approx((0.1, 0.38, 0.6, 0.09), abs=1e-3)
+    assert not json.loads(run_exiftool(["-j", "-struct", "-XMP-mwg-rs:RegionInfo", str(jpg)], EXE))[0].get("RegionInfo")
+    assert mp(jpg) == [{"PersonDisplayName": "Somebody Else 1810", "Rectangle": "0.1, 0.38, 0.6, 0.09"}]
+
+
+@needs_exiftool
+def test_sync_back_removes_the_md_line_of_a_box_the_user_removed(tmp_path):
+    root, md, jpg = _boxed(tmp_path)
+    run_exiftool(["-overwrite_original", "-XMP-MP:RegionInfoMP=", str(jpg)], EXE)
+    before_md, before_image = md.read_bytes(), sha(jpg)
+    written = {jpg.relative_to(root).as_posix().lower()}
+    assert wer.sync_back(md, EXE, apply=False, backup_dir=tmp_path / "bk2", root=root, written_before=written) == "removed"
+    assert md.read_bytes() == before_md
+    assert wer.sync_back(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root, written_before=written) == "removed"
+    text = md.read_text(encoding="utf-8")
+    assert "Entry region" not in text and f"{FLAG}\n\nbody" in text  # one blank line left, nothing else touched
+    assert (tmp_path / "bk2" / md.name).read_bytes() == before_md and sha(jpg) == before_image
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk3", root=root) == "no_region"
+
+
+@needs_exiftool
+def test_sync_back_keeps_the_md_line_when_the_box_was_never_written(tmp_path):
+    root = tmp_path / "r"
+    md, jpg = make(root, "1810_06_09-Pandi_Borbala-rodny_zaznam", [])
+    before = md.read_bytes()
+    result = wer.sync_back(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root, written_before=set())
+    assert result.startswith("skipped") and md.read_bytes() == before
+
+
+@needs_exiftool
+def test_removing_the_md_line_keeps_bom_and_windows_line_endings(tmp_path):
+    root, md, jpg = _boxed(tmp_path)
+    md.write_bytes("﻿# H\r\n\r\nEntry region: x=0.12 y=0.40 w=0.55 h=0.06\r\n\r\nbody\r\n".encode("utf-8"))
+    run_exiftool(["-overwrite_original", "-XMP-MP:RegionInfoMP=", str(jpg)], EXE)
+    wer.sync_back(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root,
+                  written_before={jpg.relative_to(root).as_posix().lower()})
+    assert md.read_bytes() == "﻿# H\r\n\r\nbody\r\n".encode("utf-8")
