@@ -20,6 +20,7 @@ orientation 1 are touched; file times are kept. Any failed check leaves the orig
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import logging
@@ -39,6 +40,7 @@ from tiff_to_jpeg import positive_int, require_exiftool  # noqa: E402
 from genea.exiftool import run_exiftool  # noqa: E402
 
 DEFAULT_ROOT = Path(r"D:\Foto DB")
+DEFAULT_BACKUP = Path(r"D:\Foto DB entry-region backup")
 log = logging.getLogger("write_entry_regions")
 
 RECT_TOLERANCE = 0.0015  # boxes are written with 3 decimals; digiKam rounds differently
@@ -109,7 +111,12 @@ def names_from_filename(stem: str) -> list[str]:
     parts = [p for p in parts if p and not re.fullmatch(r"[0-9_]+", p)]  # dates, wherever they sit
     if not parts or any("_" not in p or re.search(r"[0-9]", p) for p in parts):
         return []
-    return [p.replace("_", " ").strip() for p in parts]
+    names = [p.replace("_", " ").strip() for p in parts]
+    # a marriage file name may join bride and groom with '_' in one part: 'Polyak_Adamus_Hazucha_Maria'
+    if len(names) == 1 and re.search(r"svadobny|sobasny", m.group(0), re.IGNORECASE) and len(names[0].split()) == 4:
+        words = names[0].split()
+        names = [" ".join(words[:2]), " ".join(words[2:])]
+    return names
 
 
 def find_image(md: Path) -> Path | None:
@@ -254,10 +261,9 @@ def _ours(existing: list[dict[str, str]], names: list[str]) -> list[dict[str, st
     return [r for r in existing if "Rectangle" in r and r.get("PersonDisplayName") in names]
 
 
-def _same_box(ours: list[dict[str, str]], names: list[str], rect) -> bool:
+def _same_box(ours: list[dict[str, str]], rect) -> bool:
     try:
-        return (sorted(r["PersonDisplayName"] for r in ours) == sorted(names)
-                and all(_close(_rect_of(r["Rectangle"]), rect) for r in ours))
+        return bool(ours) and all(_close(_rect_of(r["Rectangle"]), rect) for r in ours)
     except ValueError:
         return False
 
@@ -283,6 +289,107 @@ def _boxes_at(existing: list[dict[str, str]], rect) -> list[dict[str, str]]:
     return found
 
 
+_NAME_NOISE = {"st", "nst", "ml", "jr", "sr", "sen", "jun"}
+
+
+def person_tags_of(snap: dict) -> list[str]:
+    """The person tags of an image: the leaf of every digiKam tag path that is not a system tag ('_year', '_documents' ...)."""
+    tags = snap.get("XMP-digiKam:TagsList", snap.get("TagsList")) or []
+    tags = [tags] if isinstance(tags, str) else tags
+    people: list[str] = []
+    for tag in tags:
+        parts = str(tag).split("/")
+        if len(parts) < 2 or parts[0].startswith("_") or parts[-1].startswith("_"):
+            continue
+        leaf = parts[-1].strip()
+        if leaf and leaf not in people:
+            people.append(leaf)
+    return people
+
+
+def person_tags(image: Path, exiftool: str) -> list[str]:
+    return person_tags_of(json.loads(run_exiftool(["-j", "-struct", "-XMP-digiKam:TagsList", str(image)], exiftool))[0])
+
+
+def _name_tokens(text: str) -> list[str]:
+    words = re.findall(r"[a-z]+", _fold(text).lower())
+    return [w for w in words if w not in _NAME_NOISE]
+
+
+_GIVEN_GROUPS = [
+    "jozef josephus jozsef josef joseph", "jan joannes johannes janos johann ivan ioannes", "stefan stephanus istvan stephan stepan",
+    "michal michael mihaly", "juraj georgius gyorgy georg jiri", "andrej andreas andras", "pavol paulus pal paul",
+    "peter petrus", "frantisek franciscus ferenc franz", "karol carolus karoly", "adam adamus", "anton antonius antal",
+    "ignac ignatius ignatz", "martin martinus marton", "tomas thomas tamas", "mikulas nicolaus miklos",
+    "alojz aloysius alajos", "vojtech adalbertus adalbert", "ludovit ludovicus lajos", "rudolf rodolphus rudolph",
+    "maria mari", "anna anka", "katarina catharina katharina katalin kata kati", "alzbeta elisabeth elisabetha erzsebet erzsebeth elizabeth erzebet",
+    "zuzana susanna zsuzsanna zsuzsa", "zofia sophia zsofia sofia", "helena ilona", "margita margit margaretha margareta",
+    "rozalia rosalia", "juliana julianna julia", "barbora barbara borbala", "judita judith judit", "terezia theresia terezie tereza",
+    "dorota dorothea", "vilemina wilhelmina",
+]
+_GIVEN_CANON = {alias: group.split()[0] for group in _GIVEN_GROUPS for alias in group.split()}
+
+
+def match_tag(name: str, tags: list[str], year: int | None = None) -> str | None:
+    """The person tag that is this name in another spelling (Borbala/Barbora, Josephus/Jozef), or None when unsure.
+
+    The surname must be close; the given name must be a known variant or a close spelling; a tag with a birth year
+    after the record's year cannot be its subject."""
+    want = _name_tokens(name)
+    if len(want) < 2:
+        return None
+    scored = []
+    for tag in tags:
+        have = _name_tokens(tag)
+        if len(have) < 2:
+            continue
+        born = re.search(r"\b(1[6-9]\d\d|20\d\d)\b", tag)
+        if year and born and int(born.group(1)) > year + 1:
+            continue
+        sur = difflib.SequenceMatcher(None, want[0], have[0]).ratio()
+        if _GIVEN_CANON.get(want[1], want[1]) == _GIVEN_CANON.get(have[1], have[1]):
+            giv = 1.0
+        else:
+            giv = difflib.SequenceMatcher(None, want[1], have[1]).ratio()
+        if sur >= 0.7 and giv >= 0.7:
+            scored.append((0.6 * sur + 0.4 * giv, tag))
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if len(scored) > 1 and scored[0][0] - scored[1][0] < 0.05:
+        return None  # two tags fit equally well: do not guess
+    return scored[0][1]
+
+
+def _record_year(stem: str) -> int | None:
+    m = re.search(r"(?<!\d)(1[6-9]\d\d|20\d\d)(?!\d)", stem)
+    return int(m.group(1)) if m else None
+
+
+def _labels_for(image: Path, names: list[str], exiftool: str, year: int | None = None) -> list[str]:
+    """Box labels: the person tag of the image for each name, the file name's own spelling when no tag fits."""
+    tags = person_tags(image, exiftool)
+    labels: list[str] = []
+    for name in names:
+        label = match_tag(name, tags, year) or name
+        if label not in labels:
+            labels.append(label)
+    return labels
+
+
+def load_written(backup_root: Path) -> set[str]:
+    """Archive-relative paths (lower case, '/') of every image a manifest under backup_root says was written."""
+    written: set[str] = set()
+    if not backup_root.is_dir():
+        return written
+    for manifest in backup_root.rglob(MANIFEST):
+        base = manifest.parent.relative_to(backup_root)
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                written.add((base / json.loads(line)["image"]).as_posix().lower())
+    return written
+
+
 def _prepare(md: Path, exiftool: str, names_override: list[str] | None = None):
     """Shared checks: (rect, image, names) or a skip/no_region message string.
     names_override gives the label names for a file whose name has no person in it."""
@@ -303,40 +410,102 @@ def _prepare(md: Path, exiftool: str, names_override: list[str] | None = None):
     return rect, image, names
 
 
+def _entry_key(r: dict[str, str]):
+    return (r.get("PersonDisplayName") or "", r.get("Rectangle") or "")
+
+
 def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
-            force: bool = False, names_override: list[str] | None = None) -> str:
+            force: bool = False, names_override: list[str] | None = None, written_before: set[str] | None = None) -> str:
     """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle.
 
-    Existing MP entries (digiKam keeps its people there) are all kept; only entries that have a
-    rectangle and a name of this file are ours and get replaced. A box that no longer matches the .md was
-    edited outside (digiKam): it is left alone unless force. Writing needs a backup_dir."""
+    The label of a box is the person tag of the image that matches the name (the file name's spelling when no tag
+    fits). Existing MP entries (digiKam keeps its people there) are all kept; only entries on our rectangle are ours.
+    A box that no longer matches the .md was edited outside (digiKam): left alone unless force. A box that was
+    written earlier (written_before) and is gone now was removed on purpose: not added again. Needs a backup_dir."""
     prepared = _prepare(md, exiftool, names_override)
     if isinstance(prepared, str):
         return prepared
     rect, image, names = prepared
     existing = _existing_regions(image, exiftool)
-    ours = _ours(existing, names)
+    labels = _labels_for(image, names, exiftool, _record_year(md.stem))
+    ours = _ours(existing, names + labels)
     if ours:
-        if _same_box(ours, names, rect):
+        if _same_box(ours, rect):
             return "unchanged"
         if not force:
             return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
                     "--sync-back takes the image box over, --force-from-md overwrites it")
     else:
-        renamed = _boxes_at(existing, rect)  # digiKam renames our box (it merges person tags into the name)
+        renamed = _boxes_at(existing, rect)  # digiKam renames our box
         if renamed:
             if all(_close(_rect_of(r["Rectangle"]), rect) for r in renamed):
                 return "unchanged"
             if not force:
                 return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
                         "--sync-back takes the image box over, --force-from-md overwrites it")
+        rel_key = (image.relative_to(root) if root else Path(image.name)).as_posix().lower()
+        if written_before and rel_key in written_before and not force:
+            return "skipped:the box was written earlier and is gone from the image (removed on purpose?); not added again"
     kept = [r for r in existing if r not in ours]
-    merged = kept + [{"PersonDisplayName": name, "Rectangle": _rectangle(rect)} for name in names]
+    merged = kept + [{"PersonDisplayName": label, "Rectangle": _rectangle(rect)} for label in labels]
     if apply:
         if backup_dir is None:
             raise ValueError("a backup_dir is required to write")
         safe_write(image, merged, exiftool, backup_dir, image.relative_to(root) if root else Path(image.name))
     return "written"
+
+
+def relabel(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
+            names_override: list[str] | None = None) -> str:
+    """Rename the boxes this script wrote with a file name spelling to the person tags of the image.
+
+    "relabelled", "unchanged", "no_region" or "skipped:<reason>". Only entries on the .md rectangle that carry the
+    file name's labels are renamed; boxes you made or renamed in digiKam, and every other tag, stay as they are.
+    A joined marriage label becomes one box per person."""
+    prepared = _prepare(md, exiftool, names_override)
+    if isinstance(prepared, str):
+        return prepared
+    rect, image, names = prepared
+    existing = _existing_regions(image, exiftool)
+    file_labels = set(names) | {" ".join(names)}
+    old = []
+    for r in existing:
+        try:
+            if "Rectangle" in r and r.get("PersonDisplayName") in file_labels and _close(_rect_of(r["Rectangle"]), rect):
+                old.append(r)
+        except ValueError:
+            continue
+    if not old:
+        return "unchanged"
+    tags = person_tags(image, exiftool)
+    year = _record_year(md.stem)
+    matched = [match_tag(n, tags, year) for n in names]
+    if not any(matched):
+        return "skipped:no person tag of the image matches the name"
+    new_labels: list[str] = []
+    for name, tag in zip(names, matched):
+        label = tag or name
+        if label not in new_labels:
+            new_labels.append(label)
+    rectangle = old[0]["Rectangle"]
+    present = {r.get("PersonDisplayName") for r in existing if r not in old and "Rectangle" in r
+               and _close(_rect_of(r["Rectangle"]), rect)}
+    merged: list[dict[str, str]] = []
+    inserted = False
+    for r in existing:
+        if r in old:
+            if not inserted:
+                merged += [{"PersonDisplayName": label, "Rectangle": rectangle} for label in new_labels if label not in present]
+                inserted = True
+            continue
+        merged.append(r)
+    if sorted(map(_entry_key, merged)) == sorted(map(_entry_key, existing)):
+        return "unchanged"
+    if apply:
+        if backup_dir is None:
+            raise ValueError("a backup_dir is required to write")
+        safe_write(image, merged, exiftool, backup_dir, image.relative_to(root) if root else Path(image.name))
+    return "relabelled"
 
 
 def _as_list(value) -> list:
@@ -407,6 +576,7 @@ def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = No
         return prepared
     md_rect, image, names = prepared
     existing = _existing_regions(image, exiftool)
+    names = names + [label for label in _labels_for(image, names, exiftool, _record_year(md.stem)) if label not in names]
     ours = _ours(existing, names)
     if not ours:
         return "skipped:there is no box of ours in the image"
@@ -485,6 +655,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--backup-dir", type=Path, help="where originals are copied before they are changed "
                    "(required with --apply; must be outside --root; never overwritten)")
     p.add_argument("--limit", type=positive_int, help="handle only the first N files that have an Entry region line")
+    p.add_argument("--relabel", action="store_true", help="rename the boxes written with a file name spelling to the person "
+                   "tags of the image (dry run unless --apply)")
+    p.add_argument("--history-dir", type=Path, default=DEFAULT_BACKUP,
+                   help="backup folder whose manifests say which boxes were written earlier (default: the main backup folder)")
     p.add_argument("--sync-back", action="store_true", help="take boxes adjusted in digiKam over into the .md files and "
                    "remove the face regions digiKam added (dry run unless --apply)")
     p.add_argument("--force-from-md", action="store_true",
@@ -507,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(logfile, encoding="utf-8")],
     )
     exiftool = require_exiftool()
+    written_before = load_written(args.history_dir) if args.history_dir else set()
     if args.restore:
         counts = restore(args.backup_dir, args.root, args.apply)
         log.info("%s%s (log: %s)", ", ".join(f"{k} {v}" for k, v in counts.items()),
@@ -529,14 +704,16 @@ def main(argv: list[str] | None = None) -> int:
         mds = [m for m in mds if _has_region_line(m)][:args.limit]
     log.info("%d .md files under %s%s", len(mds), args.root, "" if args.apply else " (dry run, use --apply to write)")
 
-    counts = {"written": 0, "synced": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
+    counts = {"written": 0, "synced": 0, "relabelled": 0, "unchanged": 0, "no_region": 0, "skipped": 0, "failed": 0}
 
     def work(md: Path):
         try:
+            if args.relabel:
+                return md, relabel(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()))
             if args.sync_back:
                 return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()))
             return md, process(md, exiftool, args.apply, args.backup_dir, args.root, args.force_from_md,
-                               overrides.get(md.resolve()))
+                               overrides.get(md.resolve()), written_before)
         except Exception as exc:  # one bad file must not stop the batch
             return md, exc
 
@@ -554,15 +731,16 @@ def main(argv: list[str] | None = None) -> int:
                 log.warning("%s: %s", result, md)
             else:
                 counts[result] += 1
-                if result in ("written", "synced"):
-                    log.info("%s: %s", result if args.apply else "would " + ("write" if result == "written" else "sync"), md)
+                if result in ("written", "synced", "relabelled"):
+                    verb = {"written": "write", "synced": "sync", "relabelled": "relabel"}[result]
+                    log.info("%s: %s", result if args.apply else "would " + verb, md)
     except KeyboardInterrupt:
         interrupted = True
         log.warning("interrupted: finishing the files in progress, the rest stay untouched")
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    log.info("written %d, synced %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
-             counts["written"], counts["synced"], counts["unchanged"], counts["no_region"], counts["skipped"],
+    log.info("written %d, synced %d, relabelled %d, unchanged %d, no region %d, skipped %d, failed %d (log: %s)",
+             counts["written"], counts["synced"], counts["relabelled"], counts["unchanged"], counts["no_region"], counts["skipped"],
              counts["failed"], logfile)
     return 1 if counts["failed"] or interrupted else 0
 
