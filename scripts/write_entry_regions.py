@@ -65,9 +65,11 @@ def names_from_filename(stem: str) -> list[str]:
             break
     else:
         return []
-    parts = [p for p in head.split("-") if p]
-    while parts and re.fullmatch(r"[0-9_]+", parts[0]):  # the date, which may itself contain '-'
-        parts.pop(0)
+    parts = [p.strip() for p in head.split("-")]
+    parts = [p for p in parts if p and not re.fullmatch(r"[0-9_]+", p)]  # dates, wherever they sit
+    # anything that is not 'Surname_Given' (a book token, a lone word, a digit) makes the label unreliable
+    if not parts or any("_" not in p or re.search(r"[0-9]", p) or any(b in p for b in BOOKS) for p in parts):
+        return []
     return [p.replace("_", " ") for p in parts]
 
 
@@ -122,7 +124,7 @@ def process(md: Path, exiftool: str, apply: bool) -> str:
         return "unchanged"
     if apply:
         regions = ",".join(_struct(r) for r in merged)
-        run_exiftool(["-overwrite_original", "-struct", f"-XMP-MP:RegionInfoMP={{Regions=[{regions}]}}",
+        run_exiftool(["-P", "-overwrite_original", "-struct", f"-XMP-MP:RegionInfoMP={{Regions=[{regions}]}}",
                       str(image)], exiftool)
     return "written"
 

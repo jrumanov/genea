@@ -50,6 +50,10 @@ def test_parse_entry_region_crlf_and_bom():
     ("1899-Weiss_Jan-Moncek_Anna-svadobny_zaznam_a1", ["Weiss Jan", "Moncek Anna"]),
     ("1844_07-14-Weiss_Jan-rodny_zaznam", ["Weiss Jan"]),
     ("1941-Weiss_Jan-umrtny_zaznam", ["Weiss Jan"]),
+    ("Kurimsky_Anna-1838_06_02-rodny_zaznam", ["Kurimsky Anna"]),
+    ("1821_03_25- Szabopal_Susanna-rodny_zaznam", ["Szabopal Susanna"]),
+    ("1905_10_20-Kulich_Stefania-rodny_zaznam-1910_09_07-Kulich_Istvan-rodny_zaznam", []),
+    ("1882_06_06-Majetenyi_Janos-Kacso-Erzsebet-sobasny_zaznam", []),
     ("notes", []),
 ])
 def test_names_from_filename_single_marriage_and_unparseable(stem, expected):
@@ -245,3 +249,19 @@ def test_diacritics_in_path(tmp_path):
     md, jpg = make_page(tmp_path / "Šúľová rodina")
     assert wer.process(md, EXE, apply=True) == "written"
     assert len(mp_regions(jpg)) == 1
+
+
+@needs_exiftool
+def test_apply_keeps_file_modification_time(tmp_path):
+    import os
+    md, jpg = make_page(tmp_path)
+    os.utime(jpg, (1_000_000_000, 1_000_000_000))
+    wer.process(md, EXE, apply=True)
+    assert int(jpg.stat().st_mtime) == 1_000_000_000
+
+
+@needs_exiftool
+def test_name_with_leading_space_in_file_name_reruns_unchanged(tmp_path):
+    md, jpg = make_page(tmp_path, "1821_03_25- Szabopal_Susanna-rodny_zaznam")
+    assert wer.process(md, EXE, apply=True) == "written"
+    assert wer.process(md, EXE, apply=True) == "unchanged"
