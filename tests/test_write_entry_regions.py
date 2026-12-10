@@ -54,6 +54,19 @@ def test_parse_entry_region_crlf_and_bom():
     ("1821_03_25- Szabopal_Susanna-rodny_zaznam", ["Szabopal Susanna"]),
     ("1905_10_20-Kulich_Stefania-rodny_zaznam-1910_09_07-Kulich_Istvan-rodny_zaznam", []),
     ("1882_06_06-Majetenyi_Janos-Kacso-Erzsebet-sobasny_zaznam", []),
+    ("1793_07_18-Csisz_Maria-rodny-zaznam", ["Csisz Maria"]),
+    ("1842_00_00-Dzurisin_Erzebet-rodný_zaznam", ["Dzurisin Erzebet"]),
+    ("1844_07_04-Weiss_Golda-krstny_zaznam_2", ["Weiss Golda"]),
+    ("1846_05_03-Weiss_Simon-krstny_zaznam_a", ["Weiss Simon"]),
+    ("1875_10_08-Weiss_Albert_rodny_zaznam_3", ["Weiss Albert"]),
+    ("1877_06_21-Obeda_Catharina_rodny_krstny_zaznam", ["Obeda Catharina"]),
+    ("1845_01_30-Bulko_Zuzana-rodny_krsny_zaznam", ["Bulko Zuzana"]),
+    ("1895_07_20-Fabik_Stefan_krstny-zaznam_2", ["Fabik Stefan"]),
+    ("1820_11_19-Klucsik_Maria-svadobny-zaznam", ["Klucsik Maria"]),
+    ("1844_08_04-Dojcsan_Ferentz-rodny_zaznam - Copy", ["Dojcsan Ferentz"]),
+    ("1910_08_18-Weiss_Anna-rodny_list", []),
+    ("1873_00_00-Smekal_Marie-skolsky_zaznam", []),
+    ("1986_04_12-mamina_1857a1-svadobny_zaznam", []),
     ("notes", []),
 ])
 def test_names_from_filename_single_marriage_and_unparseable(stem, expected):
@@ -198,7 +211,8 @@ def test_rerun_with_foreign_regions_is_unchanged(tmp_path):
 def test_stale_own_box_is_replaced_not_duplicated(tmp_path):
     md, jpg = make_page(tmp_path)
     put_mp(jpg, "Deni", "Pandi Borbala@0.5|, 0.5|, 0.1|, 0.1")
-    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk").startswith("skipped")  # edited outside
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk", force=True) == "written"
     assert mp_regions(jpg) == [
         {"PersonDisplayName": "Deni"},
         {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
