@@ -1,4 +1,4 @@
-"""Write a labelled box per person into matrika images, from the `Entry region:` line of each .md.
+r"""Write a labelled box per person into matrika images, from the `Entry region:` line of each .md.
 
 The box goes into XMP-MP:RegionInfoMP (digiKam shows it, Immich ignores it, so no people are
 created there). MWG regions (faces) are never touched.
