@@ -121,14 +121,14 @@ def test_escape_struct_round_trips(tmp_path):
 @needs_exiftool
 def test_apply_writes_mp_region(tmp_path):
     md, jpg = make_page(tmp_path)
-    assert wer.process(md, EXE, apply=True) == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
     assert mp_regions(jpg) == [{"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"}]
 
 
 @needs_exiftool
 def test_marriage_two_regions_same_rectangle(tmp_path):
     md, jpg = make_page(tmp_path, "1899-Weiss_Jan-Moncek_Anna-svadobny_zaznam")
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     regions = mp_regions(jpg)
     assert [r["PersonDisplayName"] for r in regions] == ["Weiss Jan", "Moncek Anna"]
     assert {r["Rectangle"] for r in regions} == {"0.12, 0.4, 0.55, 0.06"}
@@ -145,9 +145,9 @@ def test_dry_run_changes_nothing(tmp_path):
 @needs_exiftool
 def test_rerun_is_unchanged(tmp_path):
     md, jpg = make_page(tmp_path)
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     before = jpg.read_bytes()
-    assert wer.process(md, EXE, apply=True) == "unchanged"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "unchanged"
     assert jpg.read_bytes() == before
 
 
@@ -157,7 +157,7 @@ def test_mwg_faces_untouched(tmp_path):
     run_exiftool(["-overwrite_original", "-struct", f"-XMP-mwg-rs:RegionInfo={MWG_FACE}", str(jpg)], EXE)
     faces = mwg_list(jpg)
     assert faces
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     assert mwg_list(jpg) == faces
     assert len(mp_regions(jpg)) == 1
 
@@ -176,7 +176,7 @@ def put_mp(jpg: Path, *entries: str) -> None:
 def test_foreign_mp_regions_are_kept_and_ours_added(tmp_path):
     md, jpg = make_page(tmp_path)
     put_mp(jpg, "Deni", "Somebody Else@0.1|, 0.1|, 0.2|, 0.2")
-    assert wer.process(md, EXE, apply=True) == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
     assert mp_regions(jpg) == [
         {"PersonDisplayName": "Deni"},
         {"PersonDisplayName": "Somebody Else", "Rectangle": "0.1, 0.1, 0.2, 0.2"},
@@ -188,9 +188,9 @@ def test_foreign_mp_regions_are_kept_and_ours_added(tmp_path):
 def test_rerun_with_foreign_regions_is_unchanged(tmp_path):
     md, jpg = make_page(tmp_path)
     put_mp(jpg, "Deni")
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     before = jpg.read_bytes()
-    assert wer.process(md, EXE, apply=True) == "unchanged"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "unchanged"
     assert jpg.read_bytes() == before
 
 
@@ -198,7 +198,7 @@ def test_rerun_with_foreign_regions_is_unchanged(tmp_path):
 def test_stale_own_box_is_replaced_not_duplicated(tmp_path):
     md, jpg = make_page(tmp_path)
     put_mp(jpg, "Deni", "Pandi Borbala@0.5|, 0.5|, 0.1|, 0.1")
-    assert wer.process(md, EXE, apply=True) == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
     assert mp_regions(jpg) == [
         {"PersonDisplayName": "Deni"},
         {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
@@ -209,7 +209,7 @@ def test_stale_own_box_is_replaced_not_duplicated(tmp_path):
 def test_name_only_entry_with_our_name_is_foreign(tmp_path):
     md, jpg = make_page(tmp_path)
     put_mp(jpg, "Pandi Borbala")
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     assert mp_regions(jpg) == [
         {"PersonDisplayName": "Pandi Borbala"},
         {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
@@ -219,16 +219,16 @@ def test_name_only_entry_with_our_name_is_foreign(tmp_path):
 def test_no_image_pdf_only_and_unparseable_name_skipped(tmp_path):
     md = tmp_path / f"{STEM}.md"
     md.write_text(LINE, encoding="utf-8")
-    assert wer.process(md, EXE, apply=True).startswith("skipped")
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk").startswith("skipped")
     (tmp_path / f"{STEM}.pdf").write_bytes(b"x")
-    assert wer.process(md, EXE, apply=True).startswith("skipped")
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk").startswith("skipped")
     md2, _ = make_page(tmp_path, "notes")
-    assert wer.process(md2, EXE, apply=True).startswith("skipped")
+    assert wer.process(md2, EXE, apply=True, backup_dir=tmp_path / "bk").startswith("skipped")
 
 
 def test_no_region_line(tmp_path):
     md, _ = make_page(tmp_path, md_text="")
-    assert wer.process(md, EXE, apply=True) == "no_region"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "no_region"
 
 
 @needs_exiftool
@@ -238,7 +238,7 @@ def test_main_counts_and_exit_code(tmp_path, monkeypatch):
     good_md, good = make_page(root / "a")
     bad_md, bad = make_page(root / "b", "1811_01_01-Bad_Box-rodny_zaznam",
                             "Entry region: x=0.9 y=0.1 w=0.5 h=0.1\n")
-    assert wer.main(["--root", str(root), "--apply"]) == 1
+    assert wer.main(["--root", str(root), "--apply", "--backup-dir", str(tmp_path / "bk")]) == 1
     assert len(mp_regions(good)) == 1
     assert mp_regions(bad) == []
     assert list(tmp_path.glob("write_entry_regions_*.log"))
@@ -247,7 +247,7 @@ def test_main_counts_and_exit_code(tmp_path, monkeypatch):
 @needs_exiftool
 def test_diacritics_in_path(tmp_path):
     md, jpg = make_page(tmp_path / "Šúľová rodina")
-    assert wer.process(md, EXE, apply=True) == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
     assert len(mp_regions(jpg)) == 1
 
 
@@ -256,12 +256,12 @@ def test_apply_keeps_file_modification_time(tmp_path):
     import os
     md, jpg = make_page(tmp_path)
     os.utime(jpg, (1_000_000_000, 1_000_000_000))
-    wer.process(md, EXE, apply=True)
+    wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk")
     assert int(jpg.stat().st_mtime) == 1_000_000_000
 
 
 @needs_exiftool
 def test_name_with_leading_space_in_file_name_reruns_unchanged(tmp_path):
     md, jpg = make_page(tmp_path, "1821_03_25- Szabopal_Susanna-rodny_zaznam")
-    assert wer.process(md, EXE, apply=True) == "written"
-    assert wer.process(md, EXE, apply=True) == "unchanged"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "written"
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk") == "unchanged"
