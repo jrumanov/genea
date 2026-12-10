@@ -174,3 +174,36 @@ def test_main_sync_back_needs_a_backup_dir_and_works_end_to_end(tmp_path, monkey
     assert mwg_names(jpg) == ["Anna"]
     assert wer.main(["--root", str(root), "--sync-back", "--apply", "--backup-dir", str(tmp_path / "bk3")]) == 0
     assert not (tmp_path / "bk3").exists()  # second run had nothing to do
+
+
+@needs_exiftool
+def test_a_box_that_digikam_renamed_still_counts_as_present(tmp_path):
+    root = tmp_path / "root"
+    md, jpg = make_boxed(root, tmp_path)
+    run_exiftool(["-overwrite_original", "-struct",
+                  "-XMP-MP:RegionInfoMP={Regions=[{PersonDisplayName=Deni},{PersonDisplayName=%s,Rectangle=%s}]}"
+                  % (wer.escape_struct("Pandi Borbala 1810, Somebody"), wer.escape_struct("0.1200004, 0.4, 0.55, 0.06")),
+                  str(jpg)], EXE)
+    before = sha(jpg)
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root) == "unchanged"
+    assert sha(jpg) == before and not (tmp_path / "bk2").exists()
+
+
+@needs_exiftool
+def test_only_list_handles_just_the_listed_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    # two images with a box line but no box in the image yet
+    names = ["1810_06_09-Aaa_Bbb-rodny_zaznam", "1811_06_09-Ccc_Ddd-rodny_zaznam"]
+    jpgs = []
+    for n in names:
+        root.mkdir(exist_ok=True)
+        jpg = root / f"{n}.jpg"
+        Image.new("RGB", (40, 30)).save(jpg)
+        (root / f"{n}.md").write_text(f"{FLAG}\n\nEntry region: x=0.1 y=0.1 w=0.2 h=0.2\n", encoding="utf-8")
+        jpgs.append(jpg)
+    listed = tmp_path / "only.txt"
+    listed.write_text(str(root / f"{names[0]}.md") + "\n", encoding="utf-8")
+    other = sha(jpgs[1])
+    assert wer.main(["--root", str(root), "--apply", "--backup-dir", str(tmp_path / "bk"), "--only-list", str(listed)]) == 0
+    assert mp_regions(jpgs[0])[0]["PersonDisplayName"] == "Aaa Bbb" and sha(jpgs[1]) == other

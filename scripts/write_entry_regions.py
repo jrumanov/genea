@@ -262,6 +262,17 @@ def _same_box(ours: list[dict[str, str]], names: list[str], rect) -> bool:
         return False
 
 
+def _has_box_at(existing: list[dict[str, str]], rect) -> bool:
+    """Is there already an MP entry with this rectangle, whatever its name?"""
+    for r in existing:
+        try:
+            if "Rectangle" in r and _close(_rect_of(r["Rectangle"]), rect):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _prepare(md: Path, exiftool: str):
     """Shared checks: (rect, image, names) or a skip/no_region message string."""
     rect = parse_entry_region(md.read_text(encoding="utf-8-sig"))
@@ -300,6 +311,8 @@ def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None
         if not force:
             return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
                     "--sync-back takes the image box over, --force-from-md overwrites it")
+    elif _has_box_at(existing, rect):
+        return "unchanged"  # digiKam renamed our box (it merges person tags into the name): do not add a second one
     kept = [r for r in existing if r not in ours]
     merged = kept + [{"PersonDisplayName": name, "Rectangle": _rectangle(rect)} for name in names]
     if apply:
@@ -458,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
                    "remove the face regions digiKam added (dry run unless --apply)")
     p.add_argument("--force-from-md", action="store_true",
                    help="overwrite a box that was edited in the image with the one from the .md")
+    p.add_argument("--only-list", type=Path, help="text file with the .md paths to handle (one per line); all others are left alone")
     p.add_argument("--restore", action="store_true",
                    help="put the originals from --backup-dir back (dry run unless --apply)")
     p.add_argument("--workers", type=positive_int, default=1, help="files handled in parallel (default 1)")
@@ -480,6 +494,10 @@ def main(argv: list[str] | None = None) -> int:
                  "" if args.apply else " (dry run, use --apply to restore)", logfile)
         return 1 if counts["missing"] else 0
     mds = find_mds(args.root)
+    if args.only_list:
+        wanted = {Path(l.strip()).resolve() for l in args.only_list.read_text(encoding="utf-8").splitlines() if l.strip()}
+        mds = [m for m in mds if m.resolve() in wanted]
+        log.info("--only-list: %d of the %d listed files found", len(mds), len(wanted))
     if args.limit:
         mds = [m for m in mds if _has_region_line(m)][:args.limit]
     log.info("%d .md files under %s%s", len(mds), args.root, "" if args.apply else " (dry run, use --apply to write)")
