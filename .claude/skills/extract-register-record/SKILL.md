@@ -97,6 +97,19 @@ before and after:
 Review status: NOT REVIEWED (machine transcription, check every value against the image)
 ```
 
+**Entry region (mandatory).** Directly under the review flag (blank line before and after) add one line
+that says where the target's entry sits on the page, so it can be drawn as a box in the image:
+
+```
+Entry region: x=<left> y=<top> w=<width> h=<height>
+```
+
+All four are fractions of the full page (0 to 1), origin at the top-left corner, estimated from the
+full-resolution crop and the page size, covering only the target's entry (a marriage still gets one
+line). Append `(approx)` when you are not sure of the box. Never touch the image yourself: the user
+later runs `uv run python scripts/write_entry_regions.py --apply`, which turns the line into a
+labelled box (digiKam shows it, Immich ignores it).
+
 A human then reads the file against the image, corrects it and replaces the line with
 `Review status: reviewed by <name>, <YYYY-MM-DD>`. Never write "reviewed" yourself and never change a
 flag a human has set; when asked to edit a file that already says "reviewed", keep the flag and tell the
@@ -107,6 +120,7 @@ user which values you changed so they can re-check them. To find the files still
 
 - The file names only the target (and the people inside their own entry).
 - The `Review status: NOT REVIEWED` line is present under the header.
+- The `Entry region:` line is present and its box covers only the target's entry.
 - Every date and name matches the image (a file name date that differs is noted, see above); doubtful readings are marked, not smoothed over.
 - Tell the user: which entry you took (line or number on the page), what was doubtful, and the path
   written. If the page held other entries you skipped, say so in one line without listing them.

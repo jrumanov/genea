@@ -185,3 +185,21 @@ def test_sidecar_regions_replace_embedded():
     rec = merge_metadata(_regions_md(), sidecar_md, Path("a.xmp"))
     assert [r.name for r in rec.regions] == ["Dvorakova Eva"]
     assert len(merge_metadata(_regions_md(), {"XMP-dc:Title": "T"}, Path("a.xmp")).regions) == 3
+
+
+def test_mp_regions_are_not_faces(tmp_path):
+    import shutil
+
+    from PIL import Image
+
+    from genea.exiftool import run_exiftool
+
+    exe = shutil.which("exiftool")
+    if exe is None:
+        pytest.skip("ExifTool not available")
+    jpg = tmp_path / "1810_06_09-Pandi_Borbala-rodny_zaznam.jpg"
+    Image.new("RGB", (40, 30)).save(jpg)
+    run_exiftool(["-overwrite_original", "-struct",
+                  "-XMP-MP:RegionInfoMP={Regions=[{PersonDisplayName=Pandi Borbala,Rectangle=0.2|, 0.4|, 0.6|, 0.1}]}",
+                  str(jpg)], exe)
+    assert extract_image(jpg).regions == []
