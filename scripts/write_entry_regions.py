@@ -88,17 +88,24 @@ def _rectangle(rect: tuple[float, float, float, float]) -> str:
     return ", ".join(f"{v:g}" for v in rect)
 
 
-def _existing_regions(image: Path, exiftool: str) -> list[tuple[str, str]]:
+def _existing_regions(image: Path, exiftool: str) -> list[dict[str, str]]:
     out = run_exiftool(["-j", "-struct", "-XMP-MP:RegionInfoMP", str(image)], exiftool)
     info = json.loads(out)[0].get("RegionInfoMP") or {}
     regions = info.get("Regions") or []
     if isinstance(regions, dict):
         regions = [regions]
-    return [(str(r.get("PersonDisplayName", "")), str(r.get("Rectangle", ""))) for r in regions]
+    return [{str(k): str(v) for k, v in r.items()} for r in regions]
+
+
+def _struct(region: dict[str, str]) -> str:
+    return "{%s}" % ",".join(f"{k}={escape_struct(v)}" for k, v in region.items())
 
 
 def process(md: Path, exiftool: str, apply: bool) -> str:
-    """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle."""
+    """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle.
+
+    Existing MP entries (digiKam keeps its people there) are all kept; only entries that have a
+    rectangle and a name of this file are ours and get replaced."""
     rect = parse_entry_region(md.read_text(encoding="utf-8-sig"))
     if rect is None:
         return "no_region"
@@ -108,16 +115,13 @@ def process(md: Path, exiftool: str, apply: bool) -> str:
     names = names_from_filename(md.stem)
     if not names:
         return "skipped:file name does not follow the register convention"
-    wanted = [(name, _rectangle(rect)) for name in names]
     existing = _existing_regions(image, exiftool)
-    if any(name not in names for name, _ in existing):
-        return "skipped:image holds MP regions this script did not write"
-    if existing == wanted:
+    kept = [r for r in existing if not ("Rectangle" in r and r.get("PersonDisplayName") in names)]
+    merged = kept + [{"PersonDisplayName": name, "Rectangle": _rectangle(rect)} for name in names]
+    if existing == merged:
         return "unchanged"
     if apply:
-        regions = ",".join(
-            "{PersonDisplayName=%s,Rectangle=%s}" % (escape_struct(name), escape_struct(rectangle))
-            for name, rectangle in wanted)
+        regions = ",".join(_struct(r) for r in merged)
         run_exiftool(["-overwrite_original", "-struct", f"-XMP-MP:RegionInfoMP={{Regions=[{regions}]}}",
                       str(image)], exiftool)
     return "written"

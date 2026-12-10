@@ -158,13 +158,58 @@ def test_mwg_faces_untouched(tmp_path):
     assert len(mp_regions(jpg)) == 1
 
 
+def put_mp(jpg: Path, *entries: str) -> None:
+    """Write MP entries given as 'Name' (name only) or 'Name@x|, y|, w|, h' (with rectangle)."""
+    parts = []
+    for e in entries:
+        name, _, rect = e.partition("@")
+        parts.append("{PersonDisplayName=%s%s}" % (name, f",Rectangle={rect}" if rect else ""))
+    run_exiftool(["-overwrite_original", "-struct", "-XMP-MP:RegionInfoMP={Regions=[%s]}" % ",".join(parts),
+                  str(jpg)], EXE)
+
+
 @needs_exiftool
-def test_foreign_mp_regions_skipped(tmp_path):
+def test_foreign_mp_regions_are_kept_and_ours_added(tmp_path):
     md, jpg = make_page(tmp_path)
-    foreign = "{Regions=[{PersonDisplayName=Somebody Else,Rectangle=0.1|, 0.1|, 0.2|, 0.2}]}"
-    run_exiftool(["-overwrite_original", "-struct", f"-XMP-MP:RegionInfoMP={foreign}", str(jpg)], EXE)
-    assert wer.process(md, EXE, apply=True).startswith("skipped")
-    assert [r["PersonDisplayName"] for r in mp_regions(jpg)] == ["Somebody Else"]
+    put_mp(jpg, "Deni", "Somebody Else@0.1|, 0.1|, 0.2|, 0.2")
+    assert wer.process(md, EXE, apply=True) == "written"
+    assert mp_regions(jpg) == [
+        {"PersonDisplayName": "Deni"},
+        {"PersonDisplayName": "Somebody Else", "Rectangle": "0.1, 0.1, 0.2, 0.2"},
+        {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
+    ]
+
+
+@needs_exiftool
+def test_rerun_with_foreign_regions_is_unchanged(tmp_path):
+    md, jpg = make_page(tmp_path)
+    put_mp(jpg, "Deni")
+    wer.process(md, EXE, apply=True)
+    before = jpg.read_bytes()
+    assert wer.process(md, EXE, apply=True) == "unchanged"
+    assert jpg.read_bytes() == before
+
+
+@needs_exiftool
+def test_stale_own_box_is_replaced_not_duplicated(tmp_path):
+    md, jpg = make_page(tmp_path)
+    put_mp(jpg, "Deni", "Pandi Borbala@0.5|, 0.5|, 0.1|, 0.1")
+    assert wer.process(md, EXE, apply=True) == "written"
+    assert mp_regions(jpg) == [
+        {"PersonDisplayName": "Deni"},
+        {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
+    ]
+
+
+@needs_exiftool
+def test_name_only_entry_with_our_name_is_foreign(tmp_path):
+    md, jpg = make_page(tmp_path)
+    put_mp(jpg, "Pandi Borbala")
+    wer.process(md, EXE, apply=True)
+    assert mp_regions(jpg) == [
+        {"PersonDisplayName": "Pandi Borbala"},
+        {"PersonDisplayName": "Pandi Borbala", "Rectangle": "0.12, 0.4, 0.55, 0.06"},
+    ]
 
 
 def test_no_image_pdf_only_and_unparseable_name_skipped(tmp_path):

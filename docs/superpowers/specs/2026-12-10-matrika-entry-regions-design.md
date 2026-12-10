@@ -40,8 +40,8 @@ C (backfill of existing ~100 `.md`) comes after A, as a separate pass.
   `Entry region:` line, write `XMP-MP:RegionInfoMP` on the same-named image: one region with
   `PersonDisplayName` (the name) and `Rectangle` = `left, top, width, height` as fractions of the
   page (top-left origin, no conversion needed). Commas inside the value are escaped as `|,` for
-  ExifTool's struct syntax. Idempotent: replaces the whole MP region list (we are its only writer;
-  skip and report if it holds regions this script did not write). MWG regions (faces) are never
+  ExifTool's struct syntax. Idempotent: keeps every existing MP entry (digiKam keeps name-only people there: ~60% of the
+  images carry one) and replaces only entries with a rectangle and a name of this file; MWG regions (faces) are never
   touched. Skips PDFs and missing images. Dry run by default, `--apply` writes; logging like the
   other scripts.
 - **No reader change**: genea reads only MWG regions, so the MP box never reaches the face index.
