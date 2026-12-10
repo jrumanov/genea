@@ -207,3 +207,58 @@ def test_only_list_handles_just_the_listed_files(tmp_path, monkeypatch):
     other = sha(jpgs[1])
     assert wer.main(["--root", str(root), "--apply", "--backup-dir", str(tmp_path / "bk"), "--only-list", str(listed)]) == 0
     assert mp_regions(jpgs[0])[0]["PersonDisplayName"] == "Aaa Bbb" and sha(jpgs[1]) == other
+
+
+@needs_exiftool
+def test_explicit_names_label_a_file_whose_name_has_no_person(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    stem = "1907_04_23-zao165_inv_c_12535_sign_o_iii_49_olomouc_0047"
+    jpg = root / f"{stem}.jpg"
+    Image.new("RGB", (40, 30)).save(jpg)
+    md = root / f"{stem}.md"
+    md.write_text(f"{FLAG}\n\nEntry region: x=0.1 y=0.1 w=0.2 h=0.2\n", encoding="utf-8")
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk", root=root).startswith("skipped")
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk", root=root, names_override=["Srkal Zora"]) == "written"
+    assert mp_regions(jpg) == [{"PersonDisplayName": "Srkal Zora", "Rectangle": "0.1, 0.1, 0.2, 0.2"}]
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk", root=root, names_override=["Srkal Zora"]) == "unchanged"
+
+
+@needs_exiftool
+def test_only_list_lines_can_carry_names(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    jpg = root / "1886_01_05-Bielik_Micuch_Agnes.jpg"
+    Image.new("RGB", (40, 30)).save(jpg)
+    md = root / "1886_01_05-Bielik_Micuch_Agnes.md"
+    md.write_text(f"{FLAG}\n\nEntry region: x=0.1 y=0.1 w=0.2 h=0.2\n", encoding="utf-8")
+    listed = tmp_path / "only.txt"
+    listed.write_text(f"{md}|Bielik Micuch Agnes\n", encoding="utf-8")
+    assert wer.main(["--root", str(root), "--apply", "--backup-dir", str(tmp_path / "bk"), "--only-list", str(listed)]) == 0
+    assert mp_regions(jpg)[0]["PersonDisplayName"] == "Bielik Micuch Agnes"
+
+
+@needs_exiftool
+def test_a_renamed_and_resized_box_is_skipped_not_duplicated(tmp_path):
+    root = tmp_path / "root"
+    md, jpg = make_boxed(root, tmp_path)
+    # digiKam renamed our box (merged person tags) and the user resized it
+    run_exiftool(["-overwrite_original", "-struct",
+                  "-XMP-MP:RegionInfoMP={Regions=[{PersonDisplayName=Deni},{PersonDisplayName=%s,Rectangle=%s}]}"
+                  % (wer.escape_struct("Pandi Borbala 1810, Somebody"), wer.escape_struct("0.1, 0.38, 0.58, 0.09")), str(jpg)], EXE)
+    before = sha(jpg)
+    result = wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root)
+    assert result.startswith("skipped") and "differs" in result
+    assert sha(jpg) == before and len(mp_regions(jpg)) == 2
+
+
+@needs_exiftool
+def test_a_box_elsewhere_on_the_page_is_not_mistaken_for_ours(tmp_path):
+    root = tmp_path / "root"
+    md, jpg = make_boxed(root, tmp_path)
+    run_exiftool(["-overwrite_original", "-struct",
+                  "-XMP-MP:RegionInfoMP={Regions=[{PersonDisplayName=Somebody,Rectangle=%s}]}"
+                  % wer.escape_struct("0.6, 0.1, 0.2, 0.1"), str(jpg)], EXE)
+    assert wer.process(md, EXE, apply=True, backup_dir=tmp_path / "bk2", root=root) == "written"
+    assert len(mp_regions(jpg)) == 2

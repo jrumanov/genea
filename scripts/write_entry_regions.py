@@ -262,26 +262,37 @@ def _same_box(ours: list[dict[str, str]], names: list[str], rect) -> bool:
         return False
 
 
-def _has_box_at(existing: list[dict[str, str]], rect) -> bool:
-    """Is there already an MP entry with this rectangle, whatever its name?"""
+def _iou(a, b) -> float:
+    """Overlap of two (x, y, w, h) boxes, 0 to 1."""
+    ix = max(0.0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _boxes_at(existing: list[dict[str, str]], rect) -> list[dict[str, str]]:
+    """MP entries sitting on this rectangle (strong overlap), whatever their name: digiKam renames our box."""
+    found = []
     for r in existing:
         try:
-            if "Rectangle" in r and _close(_rect_of(r["Rectangle"]), rect):
-                return True
+            if "Rectangle" in r and _iou(_rect_of(r["Rectangle"]), rect) >= 0.5:
+                found.append(r)
         except ValueError:
             continue
-    return False
+    return found
 
 
-def _prepare(md: Path, exiftool: str):
-    """Shared checks: (rect, image, names) or a skip/no_region message string."""
+def _prepare(md: Path, exiftool: str, names_override: list[str] | None = None):
+    """Shared checks: (rect, image, names) or a skip/no_region message string.
+    names_override gives the label names for a file whose name has no person in it."""
     rect = parse_entry_region(md.read_text(encoding="utf-8-sig"))
     if rect is None:
         return "no_region"
     image = find_image(md)
     if image is None:
         return "skipped:no image next to the .md (a PDF cannot hold regions)"
-    names = names_from_filename(md.stem)
+    names = names_override or names_from_filename(md.stem)
     if not names:
         return "skipped:file name does not follow the register convention"
     if image.suffix.lower() not in SAFE_SUFFIXES:
@@ -293,13 +304,13 @@ def _prepare(md: Path, exiftool: str):
 
 
 def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
-            force: bool = False) -> str:
+            force: bool = False, names_override: list[str] | None = None) -> str:
     """"written", "unchanged", "no_region" or "skipped:<reason>"; raises on a bad rectangle.
 
     Existing MP entries (digiKam keeps its people there) are all kept; only entries that have a
     rectangle and a name of this file are ours and get replaced. A box that no longer matches the .md was
     edited outside (digiKam): it is left alone unless force. Writing needs a backup_dir."""
-    prepared = _prepare(md, exiftool)
+    prepared = _prepare(md, exiftool, names_override)
     if isinstance(prepared, str):
         return prepared
     rect, image, names = prepared
@@ -311,8 +322,14 @@ def process(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None
         if not force:
             return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
                     "--sync-back takes the image box over, --force-from-md overwrites it")
-    elif _has_box_at(existing, rect):
-        return "unchanged"  # digiKam renamed our box (it merges person tags into the name): do not add a second one
+    else:
+        renamed = _boxes_at(existing, rect)  # digiKam renames our box (it merges person tags into the name)
+        if renamed:
+            if all(_close(_rect_of(r["Rectangle"]), rect) for r in renamed):
+                return "unchanged"
+            if not force:
+                return ("skipped:the box in the image differs from the .md (edited in digiKam?); "
+                        "--sync-back takes the image box over, --force-from-md overwrites it")
     kept = [r for r in existing if r not in ours]
     merged = kept + [{"PersonDisplayName": name, "Rectangle": _rectangle(rect)} for name in names]
     if apply:
@@ -379,12 +396,13 @@ def _set_region_line(md: Path, rect) -> None:
     md.write_bytes(new.encode("utf-8"))
 
 
-def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None) -> str:
+def sync_back(md: Path, exiftool: str, apply: bool, backup_dir: Path | None = None, root: Path | None = None,
+              names_override: list[str] | None = None) -> str:
     """Take a box that was adjusted in digiKam over into the .md and remove the face region digiKam added.
 
     "synced", "unchanged", "no_region" or "skipped:<reason>". The image is changed first (verified, backed up),
     then the .md (backed up). digiKam's person tags and everything else in the image stay as they are."""
-    prepared = _prepare(md, exiftool)
+    prepared = _prepare(md, exiftool, names_override)
     if isinstance(prepared, str):
         return prepared
     md_rect, image, names = prepared
@@ -471,7 +489,8 @@ def main(argv: list[str] | None = None) -> int:
                    "remove the face regions digiKam added (dry run unless --apply)")
     p.add_argument("--force-from-md", action="store_true",
                    help="overwrite a box that was edited in the image with the one from the .md")
-    p.add_argument("--only-list", type=Path, help="text file with the .md paths to handle (one per line); all others are left alone")
+    p.add_argument("--only-list", type=Path, help="text file with the .md paths to handle (one per line, optionally "
+                   "'path|Name One;Name Two' to give the label names); all others are left alone")
     p.add_argument("--restore", action="store_true",
                    help="put the originals from --backup-dir back (dry run unless --apply)")
     p.add_argument("--workers", type=positive_int, default=1, help="files handled in parallel (default 1)")
@@ -494,8 +513,16 @@ def main(argv: list[str] | None = None) -> int:
                  "" if args.apply else " (dry run, use --apply to restore)", logfile)
         return 1 if counts["missing"] else 0
     mds = find_mds(args.root)
+    overrides: dict[Path, list[str]] = {}
     if args.only_list:
-        wanted = {Path(l.strip()).resolve() for l in args.only_list.read_text(encoding="utf-8").splitlines() if l.strip()}
+        wanted = set()
+        for line in args.only_list.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            path, _, label = line.partition("|")
+            wanted.add(Path(path.strip()).resolve())
+            if label.strip():
+                overrides[Path(path.strip()).resolve()] = [n.strip() for n in label.split(";") if n.strip()]
         mds = [m for m in mds if m.resolve() in wanted]
         log.info("--only-list: %d of the %d listed files found", len(mds), len(wanted))
     if args.limit:
@@ -507,8 +534,9 @@ def main(argv: list[str] | None = None) -> int:
     def work(md: Path):
         try:
             if args.sync_back:
-                return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root)
-            return md, process(md, exiftool, args.apply, args.backup_dir, args.root, args.force_from_md)
+                return md, sync_back(md, exiftool, args.apply, args.backup_dir, args.root, overrides.get(md.resolve()))
+            return md, process(md, exiftool, args.apply, args.backup_dir, args.root, args.force_from_md,
+                               overrides.get(md.resolve()))
         except Exception as exc:  # one bad file must not stop the batch
             return md, exc
 
