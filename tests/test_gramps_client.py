@@ -140,3 +140,54 @@ def test_non_json_success_body_is_grampserror(client, fake):
     fake.html_on.add(("GET", "/api/people/"))
     with pytest.raises(GrampsError, match="not JSON"):
         client.find_by_gramps_id("people", "I1")
+
+
+# --- several URLs: first one that answers wins -------------------------------------------------------------
+
+import httpx  # noqa: E402
+
+from genea.gramps.client import pick_url  # noqa: E402
+
+URLS = ("http://v0yag3r.local:8080", "http://192.168.178.54:8080", "https://gw.example.ts.net")
+
+
+def _only_up(fake, *up_hosts):
+    """A transport on which only the given hosts answer; the others refuse the connection."""
+    def handler(request):
+        if request.url.host not in up_hosts:
+            raise httpx.ConnectError("down", request=request)
+        return fake.transport.handle_request(request)
+    return httpx.MockTransport(handler)
+
+
+def test_first_url_that_answers_is_used(fake):
+    assert pick_url(URLS, _only_up(fake, "v0yag3r.local", "192.168.178.54")) == URLS[0]
+    assert pick_url(URLS, _only_up(fake, "192.168.178.54", "gw.example.ts.net")) == URLS[1]
+    assert pick_url(URLS, _only_up(fake, "gw.example.ts.net")) == URLS[2]
+
+
+def test_no_url_answers_lists_them_all(fake):
+    with pytest.raises(GrampsError) as e:
+        pick_url(URLS, _only_up(fake))
+    assert all(u in str(e.value) for u in URLS)
+
+
+def test_single_url_is_not_probed(fake):
+    assert pick_url(("https://gw.test",), _only_up(fake)) == "https://gw.test"
+
+
+def test_private_lan_ip_may_use_http_but_public_may_not(fake):
+    assert pick_url(("http://192.168.178.54:8080",), fake.transport) == "http://192.168.178.54:8080"
+    for ok in ("http://10.1.2.3", "http://172.20.0.1"):
+        pick_url((ok,), fake.transport)
+    for bad in ("http://8.8.8.8", "http://172.32.0.1", "http://gw.example.net"):
+        with pytest.raises(GrampsError, match="https"):
+            pick_url((bad,), fake.transport)
+
+
+def test_open_client_falls_back(tmp_path, fake, monkeypatch):
+    monkeypatch.setenv("GENEA_GRAMPS_PASSWORD_ME", "pw")
+    kb = _KB(tmp_path, "")
+    kb.settings = Settings(gramps_web_urls=URLS, gramps_web_trees={"a.ged": "me"})
+    client = open_client(kb, "a.ged", _only_up(fake, "gw.example.ts.net"))
+    assert str(client._http.base_url).startswith(URLS[2])
