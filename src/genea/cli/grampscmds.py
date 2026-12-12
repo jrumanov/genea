@@ -13,7 +13,7 @@ from genea.analysis.apply import (ApplyResult, Plan, apply_analysis, open_review
 from genea.changes.export import describe_operation
 from genea.cli import common
 from genea.cli.app import analysis_app, app, gramps_app
-from genea.gramps.client import GrampsClient, GrampsError, _check_url, open_client, tree_for
+from genea.gramps.client import GrampsClient, GrampsError, open_client, pick_url, tree_for, urls_of
 from genea.gramps.credentials import CredentialsMissing, env_name, store_password
 from genea.gramps.snapshot import SnapshotError, default_runner
 from genea.tools.base import ToolError
@@ -34,11 +34,9 @@ def login(ctx: typer.Context, ged_file: str = typer.Argument(..., metavar="GED",
     kb = common.open_kb(ctx)
     try:
         user = tree_for(kb.settings, ged_file)
-        if not kb.settings.gramps_web_url:
-            raise GrampsError("gramps_web_url is not set in the KB config")
-        _check_url(kb.settings.gramps_web_url)
+        url = pick_url(urls_of(kb.settings), TRANSPORT)
         password = typer.prompt(f"Gramps Web password of '{user}'", hide_input=True)
-        with GrampsClient(kb.settings.gramps_web_url, user, password, kb.meta_dir / "gramps_web.json",
+        with GrampsClient(url, user, password, kb.meta_dir / "gramps_web.json",
                           TRANSPORT) as client:
             tree = client.login()
             version = client.info()["version"]

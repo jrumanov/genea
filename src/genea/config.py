@@ -21,6 +21,7 @@ class Settings:
     privacy_notice: bool = True
     log_prompts: bool = True
     gramps_web_url: str = ""  # base URL of the Gramps Web server, e.g. https://gw.example.net
+    gramps_web_urls: tuple[str, ...] = ()  # several base URLs, tried in order (LAN first, VPN last); replaces gramps_web_url
     gramps_web_trees: dict[str, str] = field(default_factory=dict)  # KB-relative GEDCOM path -> Gramps Web tree id
     gramps_web_xml_snapshot: bool = True  # save a Gramps XML export before and after each write-back
     exclude: tuple[str, ...] = ()
@@ -48,7 +49,7 @@ def _load_toml(path: Path) -> dict:
 
 
 def _coerce(key: str, value):
-    if key == "exclude":
+    if key in ("exclude", "gramps_web_urls"):
         return tuple(value)
     if key == "gramps_web_trees":
         return dict(value)

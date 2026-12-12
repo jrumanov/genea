@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -15,6 +17,8 @@ from genea.gramps.credentials import get_password
 MIN_API_VERSION = (3, 22, 0)
 PAGE_SIZE = 500
 TIMEOUT = 30.0
+PROBE_TIMEOUT = 3.0  # seconds to wait for a URL to answer before the next one is tried
+log = logging.getLogger(__name__)
 
 
 class GrampsError(Exception):
@@ -209,23 +213,54 @@ class GrampsClient:
         return self._call("GET", f"/api/exporters/{extension}/file").content
 
 
+def _is_private_ip(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
 def _check_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme == "https" and parsed.hostname:
         return
     host = parsed.hostname or ""
-    if parsed.scheme == "http" and (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")):
+    if parsed.scheme == "http" and (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")
+                                    or _is_private_ip(host)):
         return
     raise GrampsError(
-        f"gramps_web_url must be an https:// URL (http:// only for localhost or a .local LAN name), got '{url}'")
+        f"gramps_web_url must be an https:// URL (http:// only for localhost, a .local name or a private LAN "
+        f"address), got '{url}'")
+
+
+def urls_of(settings: Settings) -> tuple[str, ...]:
+    urls = settings.gramps_web_urls or ((settings.gramps_web_url,) if settings.gramps_web_url else ())
+    if not urls:
+        raise GrampsError("gramps_web_url (or gramps_web_urls) is not set in the KB config")
+    return urls
+
+
+def pick_url(urls: tuple[str, ...], transport: httpx.BaseTransport | None = None) -> str:
+    """The first URL that answers. One URL is returned as it is, without a request. Any HTTP answer counts."""
+    for url in urls:
+        _check_url(url)
+    if len(urls) == 1:
+        return urls[0]
+    for url in urls:
+        try:
+            with httpx.Client(base_url=url.rstrip("/"), transport=transport, timeout=PROBE_TIMEOUT) as probe:
+                probe.get("/api/metadata/")
+        except httpx.HTTPError as e:
+            log.info("Gramps Web not reachable at %s (%s)", url, type(e).__name__)
+            continue
+        log.info("Gramps Web: using %s", url)
+        return url
+    raise GrampsError("Gramps Web is not reachable at any of: " + ", ".join(urls))
 
 
 def open_client(kb, ged_file: str, transport: httpx.BaseTransport | None = None) -> GrampsClient:
     """Log in with the user mapped to ged_file; the caller closes the client."""
-    url = kb.settings.gramps_web_url
-    if not url:
-        raise GrampsError("gramps_web_url is not set in the KB config")
-    _check_url(url)
+    url = pick_url(urls_of(kb.settings), transport)
     user = tree_for(kb.settings, ged_file)
     client = GrampsClient(url, user, get_password(user), kb.meta_dir / "gramps_web.json", transport)
     client.login()

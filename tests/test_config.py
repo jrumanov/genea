@@ -89,3 +89,9 @@ def test_gramps_web_trees_table(isolated_home, tmp_path):
     s = load_settings(tmp_path)
     assert s.gramps_web_url == "https://gw.example.net" and s.gramps_web_trees == {"a/tree.ged": "genea-me"}
     assert s.gramps_web_xml_snapshot is True and not hasattr(s, "gedcom_direct_write")
+
+
+def test_gramps_web_urls_is_a_tuple(tmp_path, monkeypatch):
+    monkeypatch.setenv("GENEA_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('gramps_web_urls = ["http://a.local:1", "https://b.net"]\n', encoding="utf-8")
+    assert load_settings(None).gramps_web_urls == ("http://a.local:1", "https://b.net")

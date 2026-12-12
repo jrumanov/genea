@@ -174,7 +174,9 @@ Nothing is written without your confirmation, and there is no MCP tool for it: C
 you can apply.
 
 ```toml
-gramps_web_url = "https://gramps.example.net"   # https only (http only for localhost or a .local LAN name)
+gramps_web_url = "https://gramps.example.net"   # https only (http only for localhost or a .local LAN name or private LAN address)
+# or several, tried in order, the first that answers is used (LAN first, VPN last):
+# gramps_web_urls = ["http://pi.local:8080", "http://192.168.1.5:8080", "https://gramps.tailnet.ts.net"]
 gramps_web_xml_snapshot = true                   # also keep a Gramps XML export in each snapshot
 
 [gramps_web_trees]
