@@ -21,6 +21,7 @@ from genea.analysis.models import Analysis, Proposal, Review
 from genea.changes.export import describe_operation
 from genea.gramps.client import Conflict, GrampsClient, GrampsError, open_client, tree_for
 from genea.gramps.credentials import CredentialsMissing
+from genea.gramps.note_links import link_notes
 from genea.gramps.resolve import Resolver, Stale
 from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, default_runner, open_pr, open_review,
                                    push_snapshots, read_from_branch, repo_of, same_tree, same_tree_any_eol, same_xml)
@@ -91,8 +92,10 @@ def _client(ctx: ToolContext, ged_file: str, transport: httpx.BaseTransport | No
 
 
 def _exports(ctx: ToolContext, client: GrampsClient) -> Exports:
-    xml = client.export("gramps") if ctx.kb.settings.gramps_web_xml_snapshot else None
-    return Exports(ged=client.export("ged"), xml=xml)
+    # the GED export drops note links, so the XML is always fetched to write their URLs into the GED
+    xml = client.export("gramps")
+    ged = link_notes(client.export("ged"), xml)
+    return Exports(ged=ged, xml=xml if ctx.kb.settings.gramps_web_xml_snapshot else None)
 
 
 def _save(ctx: ToolContext, analysis: Analysis) -> None:
