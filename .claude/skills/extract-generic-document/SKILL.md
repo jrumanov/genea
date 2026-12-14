@@ -52,9 +52,12 @@ document (path, language, doubtful values). Report to the user only what workers
 4. **`## Summary`**: two to four sentences in English: what the document is, who it concerns, what it
    decides or certifies, and its date. Always English, whatever language the user writes in.
 5. **`## Translation`**: only if the document language is not Slovak, Czech, German or English
-   (Hungarian, Latin, Polish, Yiddish, Hebrew and so on). A complete English translation of the
-   transcript, same order; keep names, places and `[?]` marks as in the transcript. Omit the section
-   otherwise.
+   (Hungarian, Latin, Polish, Yiddish, Hebrew and so on). Keep names, places and `[?]` marks as in the
+   transcript, same order as the transcript. Omit the section otherwise.
+   - **Hungarian or Latin text** (including Hungarian/Latin archive notes, stamps and dockets on the
+     same document): translate the WHOLE text, not a summary, into both English and Slovak, under
+     `### English` and `### Slovensky`. Include witness lists, signatures, dockets and archive notes.
+   - Other languages (Polish, Yiddish, Hebrew and so on): a complete English translation only.
 
 Tables (grade lists, columns): pad every cell so the pipes line up in the raw text, with a
 `| --- | --- |` separator row padded to the column width (`| Polrok    | I.  | II. |`).
@@ -73,6 +76,6 @@ changed. Find waiting files: `grep -rl "Review status: NOT REVIEWED" <folder>`.
 
 - Transcript is complete and matches the image; doubtful readings are marked, not smoothed over.
 - Structured data repeats only transcript facts; the summary adds none.
-- Review line present; Translation section present only for languages outside sk/cs/de/en.
+- Review line present; Translation section present only for languages outside sk/cs/de/en; Hungarian and Latin have the whole text translated into both English and Slovak.
 - Tell the user: path written, document language, doubtful values, anything inconsistent inside the
   document (for example two different years for the same event).
