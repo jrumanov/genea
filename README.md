@@ -199,6 +199,10 @@ that is stale (its record changed in Gramps) is skipped; one that ended `failed`
 proposal in Gramps Web and opens another PR. `genea snapshot <ged>` opens a PR with the tree as Gramps Web has it,
 for edits you made there by hand.
 
+Gramps exports a note link as plain text only; the URL is lost in the GED. Every snapshot therefore writes the URL of
+each note link into the GED text after its label, as `0087.img <https://...>`, using the link styles of the Gramps XML
+export. Notes without links keep the lines Gramps wrote. (The `.gramps` XML itself is saved as exported.)
+
 ### Collect everything about a person
 
 Ask Claude (in a session with the genea MCP server and the `collect-person` skill) to "collect everything about
