@@ -10,6 +10,7 @@ import sqlite_vec
 from genea.index.embed import EmbeddingError
 from genea.ingest.docs import DOC_EXTS, extract_document
 from genea.ingest.transcript import Segment, format_time
+from genea.tags import in_tree, load_trees
 from genea.text import PREFIX_MIN, match_span, normalize, snippet
 from genea.tools.excluded import excluded_paths
 from genea.tools.family import family_key
@@ -43,9 +44,12 @@ def _filtered_files(ctx: ToolContext, doc_type: str | None, person_id: str | Non
         narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_tags WHERE doc_type = ?",
                                                (doc_type.strip().lower(),))})
     if person_id:
-        _, xref = parse_person_id(ctx, person_id)
-        narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_people WHERE xref = ? AND linked = 1",
-                                               (xref,))})
+        ged, xref = parse_person_id(ctx, person_id)
+        trees = load_trees(ctx.kb.meta_dir)
+        geds = [r[0] for r in ctx.conn.execute("SELECT DISTINCT ged_file FROM persons")] if trees else []
+        narrow({r[0] for r in ctx.conn.execute(
+            "SELECT d.file_id, f.path FROM doc_people d JOIN files f ON f.id = d.file_id "
+            "WHERE d.xref = ? AND d.linked = 1", (xref,)) if in_tree(r[1], ged, trees, geds)})
     if place:
         narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_places WHERE ref_norm = ?",
                                                (normalize(place),))})
