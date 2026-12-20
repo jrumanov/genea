@@ -174,6 +174,8 @@ class DocumentMentions(BaseModel):
     chunks: int  # matching chunks in this file
     ambiguous: bool
     mentions: list[Mention]  # at most MENTIONS_PER_FILE
+    tagged: bool = False  # the file's tag block names the person (roles below), whatever the text says
+    roles: list[str] = []
     source: SourceRef
 
 

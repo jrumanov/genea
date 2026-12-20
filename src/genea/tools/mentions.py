@@ -34,6 +34,17 @@ def _match(confidence: float) -> str:
     return "weak"
 
 
+def _tagged_files(ctx: ToolContext, ged: str, xref: str, banned: set[str]) -> dict[str, list[str]]:
+    """Files whose tag block names this person by tree id -> roles (sorted, unique)."""
+    found: dict[str, set[str]] = {}
+    for row in ctx.conn.execute(
+            "SELECT f.path, d.role FROM doc_people d JOIN files f ON f.id = d.file_id "
+            "WHERE d.xref = ? AND d.linked = 1", (xref,)):
+        if row["path"] not in banned:
+            found.setdefault(row["path"], set()).add(row["role"])
+    return {path: sorted(roles) for path, roles in found.items()}
+
+
 def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDocuments:
     """Documents whose text names the person (generated summaries excluded), best evidence first."""
     ged, xref = parse_person_id(ctx, person_id)
@@ -70,12 +81,21 @@ def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDo
         if row["path"] in banned:
             continue
         by_file.setdefault(row["path"], []).append(row)
+    tagged = _tagged_files(ctx, ged, xref, banned)
+    for path in tagged:
+        if path not in by_file:
+            first = ctx.conn.execute(
+                "SELECT c.id, c.page, c.chunk_no, c.start_s, c.text, f.path, 1.0 AS confidence FROM chunks c "
+                "JOIN files f ON f.id = c.file_id WHERE f.path = ? AND c.kind = 'text' "
+                "ORDER BY c.chunk_no LIMIT 1", (path,)).fetchone()
+            if first is not None:
+                by_file[path] = [first]
     entries = []
     for path, chunks in by_file.items():
         chunks.sort(key=lambda r: (r["page"] or 0, r["start_s"] or 0.0, r["chunk_no"]))
         confidence = max(r["confidence"] for r in chunks)
         entries.append((path, chunks, confidence, any(ambiguous(r["id"], r["text"]) for r in chunks)))
-    entries.sort(key=lambda e: (-e[2], -len(e[1]), e[0]))
+    entries.sort(key=lambda e: (e[0] not in tagged, -e[2], -len(e[1]), e[0]))
 
     pages = max(1, math.ceil(len(entries) / FILES_PER_PAGE))
     if not 1 <= page <= pages:
@@ -94,7 +114,7 @@ def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDo
         first = mentions[0]
         files.append(DocumentMentions(
             file=path, match=_match(confidence), confidence=confidence, chunks=len(chunks),
-            ambiguous=is_ambiguous, mentions=mentions,
+            ambiguous=is_ambiguous, mentions=mentions, tagged=path in tagged, roles=tagged.get(path, []),
             source=SourceRef(file=path, page=first.page, chunk=first.chunk, start_s=first.start_s)))
     ambiguous_files = sum(1 for e in entries if e[3])
     return PersonDocuments(

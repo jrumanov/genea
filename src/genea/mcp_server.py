@@ -141,9 +141,10 @@ def build_server(source: ToolContext | IndexGate) -> MCPServer:
         return run(mentions.documents_about, person_id, page)
 
     @server.tool(structured_output=False)
-    async def search_documents(query: str, k: int = 8, per_file: int = 1) -> str:
-        """Search the text documents (letters, chronicles, registers, notes). Returns passages with file and page (or, for recordings, the time in the recording). Returns one passage per file unless per_file is higher; more_files and more_chunks count candidate files and passages not returned (a lower bound, not all of them are matches). A passage with cut=true is shortened: read_document shows the whole page or moment."""
-        return run(search.search_documents, query, k, per_file)
+    async def search_documents(query: str, k: int = 8, per_file: int = 1, doc_type: str | None = None,
+                               person_id: str | None = None, place: str | None = None) -> str:
+        """Search the text documents (letters, chronicles, registers, notes). Returns passages with file and page (or, for recordings, the time in the recording). Returns one passage per file unless per_file is higher; more_files and more_chunks count candidate files and passages not returned (a lower bound, not all of them are matches). A passage with cut=true is shortened: read_document shows the whole page or moment. Optional filters (all must match, based on the tag block of transcription files): doc_type (an image tag such as 'birth certificate'), person_id (a tree person id; files whose tag block names the person), place (a place as written in the tag block)."""
+        return run(search.search_documents, query, k, per_file, doc_type, person_id, place)
 
     @server.tool(structured_output=False)
     async def read_document(path: str, page: int | None = None, start_s: float | None = None) -> str:
