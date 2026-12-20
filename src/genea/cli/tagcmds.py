@@ -177,3 +177,54 @@ def vocab(ctx: typer.Context, add: str | None = typer.Option(None, "--add", help
         common.console.print(f"[red]{len(missing)} doc types are on no image: tag images with them or remove them "
                              f"from vocab.yaml.[/red] Roles ({len(DEFAULT_ROLES)}) are not image tags.")
     raise typer.Exit(1 if missing else 0)
+
+
+@tags_app.command("link")
+def link(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file or a folder"),
+         apply: str | None = typer.Option(None, "--apply", help="Numbers of the proposals to write, e.g. 1,3")) -> None:
+    """Propose tree ids for the quoted names of tag blocks; write only the proposals you select with --apply."""
+    from genea.tags import replace_person
+    from genea.tags_link import propose_links
+
+    kb = common.open_kb(ctx)
+    files = sorted(path.rglob("*.md")) if path.is_dir() else [path]
+    conn = open_index(kb, common.get_embedder(kb))
+    proposals = []
+    try:
+        for f in files:
+            try:
+                block = parse_block(f.read_text(encoding="utf-8-sig"))
+            except TagError:
+                continue  # for `tags check`
+            if block is not None:
+                proposals += propose_links(conn, f, block)
+    finally:
+        conn.close()
+    for n, p in enumerate(proposals, start=1):
+        if p.chosen:
+            c = p.chosen
+            common.console.print(f"{n}. {escape(kb.rel(Path(p.path)))}: \"{escape(p.ref)}\" ({p.role}) -> "
+                                 f"{c.xref} {escape(c.name)} b.{escape(c.birth or '?')} score {c.score}")
+        else:
+            others = ", ".join(f"{c.xref} {c.name} ({c.score})" for c in p.candidates[:4]) or "no candidate"
+            common.console.print(f"[dim]{n}. {escape(kb.rel(Path(p.path)))}: \"{escape(p.ref)}\" ({p.role}) "
+                                 f"not decided: {escape(others)}[/dim]")
+    if apply is None:
+        raise typer.Exit(0)
+    try:
+        numbers = [int(x) for x in apply.split(",") if x.strip()]
+    except ValueError:
+        numbers = [0]
+    if not numbers or any(not 1 <= n <= len(proposals) or proposals[n - 1].chosen is None for n in numbers):
+        common.console.print("[red]--apply needs numbers of proposals with a chosen person.[/red]")
+        raise typer.Exit(2)
+    changed: dict[str, str] = {}
+    for n in numbers:
+        p = proposals[n - 1]
+        text = changed.get(p.path) or Path(p.path).read_text(encoding="utf-8-sig")
+        changed[p.path] = replace_person(text, p.ref, p.chosen.xref)
+    for file_path, text in changed.items():
+        Path(file_path).write_text(text, encoding="utf-8", newline="")
+        reviewed = "Review status: reviewed" in text
+        common.console.print(f"Written {escape(kb.rel(Path(file_path)))}"
+                             + (" (reviewed file: re-check the changed values)" if reviewed else ""))

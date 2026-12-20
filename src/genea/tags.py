@@ -164,3 +164,14 @@ def validate(block: TagBlock, vocab: Vocab) -> list[str]:
         if date and not _DATE.fullmatch(date):
             problems.append(f"event date {date!r} is not ISO (YYYY, YYYY-MM, YYYY-MM-DD, ~YYYY)")
     return problems
+
+
+def replace_person(text: str, ref: str, tree_id: str) -> str:
+    """Replace the quoted name `ref` in the `People:` line by `tree_id`, keeping role and `target`.
+    Line endings of the rest of the text are kept (only the one line changes)."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.startswith("People:") and f'"{ref}" (' in line:
+            lines[i] = line.replace(f'"{ref}" (', f"{tree_id} (", 1)
+            break
+    return "\n".join(lines)
