@@ -278,11 +278,12 @@ def link(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file
                              + (" (reviewed file: re-check the changed values)" if reviewed else ""))
 
 
-@tags_app.command("parents")
-def parents(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file or a folder"),
-            apply: bool = typer.Option(False, "--apply", help="Write the parents into the People lines")) -> None:
-    """Add the tree parents (father, mother) of the linked child to birth certificates; dry run unless --apply."""
-    from genea.tags_parents import add_parents, child_target, parents_in_tree
+@tags_app.command("relatives")
+def relatives(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file or a folder"),
+              apply: bool = typer.Option(False, "--apply", help="Write the relatives into the People lines")) -> None:
+    """Add tree relatives to register records: parents of the child (birth), of groom and bride (marriage), parents
+    or spouse of the deceased (death). Dry run unless --apply."""
+    from genea.tags_parents import add_relatives, relatives_to_add, targets
 
     kb = common.open_kb(ctx)
     files = sorted(path.rglob("*.md")) if path.is_dir() else [path]
@@ -297,11 +298,10 @@ def parents(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md f
                 block = parse_block(text)
             except TagError:
                 continue
-            child = child_target(block) if block else None
             tree = tree_of(kb.rel(f), trees, geds)
-            if child is None or tree is None:
+            if block is None or tree is None or not targets(block):
                 continue
-            new = add_parents(text, block, parents_in_tree(conn, tree, f"@{child}@"))
+            new = add_relatives(text, block, relatives_to_add(conn, block, tree))
             if new == text:
                 continue
             changed += 1
