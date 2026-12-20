@@ -49,3 +49,55 @@ def test_no_region_goes_under_review_line(tmp_path):
     apply_block(path)
     text = path.read_text(encoding="utf-8")
     assert text.index("Review status") < text.index("Doc type:") < text.index("Text")
+
+
+from genea.tags import Vocab  # noqa: E402
+from genea.tags_backfill import derive  # noqa: E402
+
+V = Vocab.default()
+
+
+def test_register_name_variants_are_covered(tmp_path):
+    for name, doc in [("1875_03_02-Roth_Bertha-svadobny_zaznam_2.md", "marriage certificate"),
+                      ("1900_01_02-Novak_Jan-krstny_zaznam.md", "birth certificate"),
+                      ("1900_01_02-Novak_Jan-krstny_zaznam_a1.md", "birth certificate")]:
+        assert derive_block(tmp_path / name).doc_type == doc
+
+
+def test_image_gives_doc_type_when_name_has_none(tmp_path):
+    d = derive(tmp_path / "1954_07_14-fabik_stefan.md", [["letters", "Fabik Stefan", "1950s"]], V)
+    assert d.source == "image" and d.block.doc_type == "letters"
+    assert [(p.ref, p.role, p.linked) for p in d.block.people] == [("Fabik Stefan", "other", False)]
+
+
+def test_name_wins_and_image_adds_people(tmp_path):
+    d = derive(tmp_path / "1887_03_04-Kollar_Jozef-rodny_zaznam.md",
+               [["school record", "Kollar Jozef", "Bielik Brigita"]], V)
+    assert d.source == "name+image" and d.block.doc_type == "birth certificate"
+    assert [p.ref for p in d.block.people] == ["Kollar Jozef", "Bielik Brigita"]  # no duplicate of the target
+
+
+def test_two_doc_type_tags_without_name_is_ambiguous(tmp_path):
+    assert derive(tmp_path / "x.md", [["census", "letters"]], V).source == "ambiguous"
+
+
+def test_no_tag_no_image_is_none(tmp_path):
+    assert derive(tmp_path / "x.md", [], V).block is None
+    assert derive(tmp_path / "x.md", [["portrait", "1950s"]], V).source == "none"
+
+
+def test_excluded_identity_document_is_skipped(tmp_path):
+    d = derive(tmp_path / "1887_03_04-Kollar_Jozef-rodny_zaznam.md", [["travel card", "birth certificate"]], V)
+    assert d.block is None and d.source == "excluded"
+
+
+def test_year_and_system_keywords_are_not_people(tmp_path):
+    d = derive(tmp_path / "x.md", [["letters", "1954", "_year", "Trencin", "regular photos"]], V)
+    assert d.block.people == []
+
+
+def test_apply_with_given_block(tmp_path):
+    path = tmp_path / "x.md"
+    path.write_text("Review status: NOT REVIEWED (x)\n\nText\n", encoding="utf-8")
+    block = derive(path, [["letters"]], V).block
+    assert apply_block(path, block) is True and "Doc type: letters" in path.read_text(encoding="utf-8")

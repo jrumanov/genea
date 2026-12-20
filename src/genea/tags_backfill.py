@@ -1,20 +1,31 @@
-"""Derive a tag block from a register MD file name and insert it (never invents tree ids)."""
+"""Derive a tag block for a sidecar MD from its file name and from the tags of its image (never invents tree ids)."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
-from genea.tags import PersonRef, TagBlock, parse_block, render_block
+from genea.tags import PersonRef, TagBlock, Vocab, parse_block, render_block
+from genea.text import normalize
+from genea.tools.excluded import EXCLUDED_TAGS
 
 _BOOKS = {  # book -> (doc type, event kind, roles of the targets)
     "rodny_zaznam": ("birth certificate", "birth", ("child",)),
     "rodny_krstny_zaznam": ("birth certificate", "birth", ("child",)),
+    "krstny_zaznam": ("birth certificate", "birth", ("child",)),
     "svadobny_zaznam": ("marriage certificate", "marriage", ("groom", "bride")),
     "sobasny_zaznam": ("marriage certificate", "marriage", ("groom", "bride")),
     "umrtny_zaznam": ("death certificate", "death", ("deceased",)),
 }
-_NAME = re.compile(r"^(?P<date>[\d_-]+?)-(?P<rest>.+)-(?P<book>[a-z_]+?)(?:_[a-z]\d?|_back)?$")
+# a trailing part marker: `_a1`, `_b`, `_back`, or a number (`_2`)
+_NAME = re.compile(r"^(?P<date>[\d_-]+?)-(?P<rest>.+)-(?P<book>[a-z_]+?)(?:_[a-z]\d*|_back|_\d+)?$")
+
+
+def _is_person_keyword(keyword: str) -> bool:
+    """Two or three capitalised words ("Fabik Stefan"); years, system tags and place names do not qualify."""
+    words = keyword.split()
+    return 2 <= len(words) <= 3 and all(w.isalpha() and w[0].isupper() for w in words)
 
 
 def _iso(raw: str) -> str:
@@ -23,6 +34,7 @@ def _iso(raw: str) -> str:
 
 
 def derive_block(md_path: Path) -> TagBlock | None:
+    """The block the file name alone gives (register records only)."""
     match = _NAME.match(md_path.stem)
     if not match:
         return None
@@ -36,12 +48,45 @@ def derive_block(md_path: Path) -> TagBlock | None:
     return TagBlock(doc_type, [f"{kind} {date}" if date else kind], people)
 
 
-def apply_block(md_path: Path) -> bool:
-    """Insert the derived block under the `Entry region:` (else `Review status:`) line; False if nothing changed."""
+@dataclass(frozen=True)
+class Derived:
+    block: TagBlock | None
+    source: str  # "name" | "image" | "name+image" | "ambiguous" | "excluded" | "none"
+
+
+def derive(md_path: Path, image_keywords: list[list[str]], vocab: Vocab) -> Derived:
+    """Block from the file name, completed by the keywords of the image(s) next to the MD: the file name wins for
+    the doc type and the target people; the image gives the doc type when the name has none, and its person
+    keywords are added as quoted names with the role `other`."""
+    lowered = [{k.strip().lower() for k in kws} for kws in image_keywords]
+    if any(EXCLUDED_TAGS & kws for kws in lowered):
+        return Derived(None, "excluded")
+    named = derive_block(md_path)
+    types = sorted({t for kws in lowered for t in kws & vocab.doc_types})
+    if named is None and len(types) != 1:
+        return Derived(None, "ambiguous" if types else "none")
+    people: list[PersonRef] = list(named.people) if named else []
+    seen = {normalize(p.ref) for p in people}
+    added = False
+    for kws in image_keywords:
+        for keyword in kws:
+            keyword = keyword.strip()
+            if _is_person_keyword(keyword) and normalize(keyword) not in seen:
+                seen.add(normalize(keyword))
+                people.append(PersonRef(keyword, False, "other", False))
+                added = True
+    if named is None:
+        return Derived(TagBlock(types[0], [], people), "image")
+    return Derived(TagBlock(named.doc_type, named.events, people), "name+image" if added or types else "name")
+
+
+def apply_block(md_path: Path, block: TagBlock | None = None) -> bool:
+    """Insert the block (default: the one the file name gives) under the `Entry region:` (else `Review status:`)
+    line; False if nothing changed."""
     text = md_path.read_text(encoding="utf-8-sig")
     if parse_block(text) is not None:
         return False
-    block = derive_block(md_path)
+    block = block or derive_block(md_path)
     if block is None:
         return False
     newline = "\r\n" if "\r\n" in text else "\n"

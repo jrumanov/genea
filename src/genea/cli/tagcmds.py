@@ -83,13 +83,35 @@ def check(ctx: typer.Context, path: Path | None = typer.Argument(None, help="One
     raise typer.Exit(1 if any(f.level == "error" for f in findings) else 0)
 
 
+def _image_index(conn: sqlite3.Connection) -> dict[str, list[tuple[str, list[str]]]]:
+    """Folder (KB-relative) -> [(image stem, keywords)]."""
+    import json
+    from pathlib import PurePosixPath
+
+    by_dir: dict[str, list[tuple[str, list[str]]]] = {}
+    for row in conn.execute("SELECT f.path, i.keywords FROM images i JOIN files f ON f.id = i.file_id"):
+        path = PurePosixPath(row["path"])
+        by_dir.setdefault(str(path.parent), []).append((path.stem, json.loads(row["keywords"])))
+    return by_dir
+
+
+def _counterparts(kb: KnowledgeBase, md: Path, by_dir: dict) -> list[list[str]]:
+    """Keywords of the images that belong to the MD (same folder, same stem or `<stem>_...`)."""
+    from pathlib import PurePosixPath
+
+    rel = PurePosixPath(kb.rel(md))
+    return [kws for stem, kws in by_dir.get(str(rel.parent), [])
+            if stem == rel.stem or stem.startswith(rel.stem + "_")]
+
+
 @tags_app.command("backfill")
 def backfill(ctx: typer.Context, path: Path | None = typer.Argument(None, help="One .md file or folder; default: whole KB"),
              apply: bool = typer.Option(False, "--apply", help="Write the blocks (default: dry run)")) -> None:
-    """Add a block derived from the register file name to MD files that have none (names only, no tree ids)."""
+    """Add a block to MD files that have none: from the file name (register records) and from the tags of the
+    image next to the MD (doc type, people as quoted names). Never writes tree ids."""
     import time
 
-    from genea.tags_backfill import apply_block, derive_block
+    from genea.tags_backfill import apply_block, derive
 
     kb = common.open_kb(ctx)
     if path is None:
@@ -98,19 +120,34 @@ def backfill(ctx: typer.Context, path: Path | None = typer.Argument(None, help="
         paths = sorted(path.rglob("*.md"))
     else:
         paths = [path]
-    changed, log = [], []
+    vocab = load_vocab(kb.meta_dir)
+    conn = open_index(kb, common.get_embedder(kb))
+    try:
+        by_dir = _image_index(conn)
+    finally:
+        conn.close()
+    changed, log, counts = [], [], {}
     for p in paths:
         try:
             has = parse_block(p.read_text(encoding="utf-8-sig")) is not None
         except TagError:
             has = True  # a broken block is for `tags check`, never overwritten here
-        if has or derive_block(p) is None:
+        if has:
             continue
-        if not apply or apply_block(p):
+        result = derive(p, _counterparts(kb, p, by_dir), vocab)
+        counts[result.source] = counts.get(result.source, 0) + 1
+        if result.block is None:
+            continue
+        if not apply or apply_block(p, result.block):
             changed.append(p)
-            log.append(kb.rel(p))
+            log.append(f"{kb.rel(p)}\t{result.source}")
     verb = "added to" if apply else "would be added to"
-    common.console.print(f"Tag block {verb} {len(changed)} of {len(paths)} files.")
+    detail = ", ".join(f"{n} from {k}" for k, n in sorted(counts.items()) if k in ("name", "image", "name+image"))
+    skipped = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()) if k in ("ambiguous", "excluded", "none"))
+    common.console.print(f"Tag block {verb} {len(changed)} of {len(paths)} files ({detail or 'none'}).")
+    if skipped:
+        common.console.print(f"Skipped: {skipped} (ambiguous = several doc-type tags on the image(s), "
+                             f"none = no image tag or image).")
     if apply and log:
         kb.logs_dir.mkdir(parents=True, exist_ok=True)
         (kb.logs_dir / f"tags_backfill_{time.strftime('%Y%m%d_%H%M%S')}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
