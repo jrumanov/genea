@@ -12,8 +12,7 @@ KEYS = ("Doc type", "Event", "People", "Places", "Source", "Family")
 DEFAULT_DOC_TYPES = frozenset({
     "birth certificate", "marriage certificate", "death certificate", "census", "letters", "school record",
     "postcard", "newspaper", "military record", "land ownership", "curriculum vitae", "name change", "adoption",
-    "divorce", "court hearing", "taxes", "requests", "nobility", "restitutions", "foster care", "work related",
-    "kronika", "other"})
+    "divorce", "court hearing", "taxes", "requests", "nobility", "restitutions", "foster care", "work related"})
 DEFAULT_ROLES = frozenset({
     "child", "father", "mother", "spouse", "groom", "bride", "godparent", "witness", "priest", "registrar",
     "informant", "deceased", "sender", "recipient", "resident", "other"})

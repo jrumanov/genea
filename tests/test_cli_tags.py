@@ -71,7 +71,7 @@ def test_vocab_subset_of_image_tags(cli, kb_with_images, monkeypatch):
     monkeypatch.setattr("genea.cli.common.get_embedder", lambda k: FakeEmbedder())
     _set_keywords(kb, [["census", "birth certificate", "postcard"]])
     r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab"])
-    assert r.exit_code == 1 and "kronika" in r.output          # in the vocabulary, on no image
+    assert r.exit_code == 1 and "school record" in r.output          # in the vocabulary, on no image
     assert "postcard" in r.output                              # on images, already in the vocabulary
     r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab", "--add", "diary"])
     assert r.exit_code == 1 and not (kb.meta_dir / "vocab.yaml").exists()  # not an image tag

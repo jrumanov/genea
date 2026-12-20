@@ -88,7 +88,7 @@ Source: <archive / fond / book, page, entry>
 - `Doc type` is required and must be an image tag from the vocabulary (`genea tags vocab` lists them; the
   built-ins are birth/marriage/death certificate, census, letters, school record, postcard, newspaper, military record,
   land ownership, curriculum vitae, name change, adoption, divorce, court hearing, taxes, requests, nobility,
-  restitutions, foster care, work related, kronika, other). Never a type that is no image tag, never an identity document.
+  restitutions, foster care, work related; others once the images carry the tag). Never a type that is no image tag, never an identity document.
 - Roles: child, father, mother, spouse, groom, bride, godparent, witness, priest, registrar, informant,
   deceased, sender, recipient, resident, other. Exactly one role per person.
 - Write persons and places as quoted names. NEVER invent a tree id (`I0123`): linking to the tree is a
