@@ -116,6 +116,28 @@ flag a human has set; when asked to edit a file that already says "reviewed", ke
 user which values you changed so they can re-check them. To find the files still waiting:
 `grep -rl "Review status: NOT REVIEWED" <folder>`.
 
+## Tag block (mandatory)
+
+Directly under the `Entry region:` line (blank line before and after) add a machine-readable block so the file can be
+searched by person, place and type. Format and rules: `docs/superpowers/specs/2026-12-20-md-tag-block-design.md`.
+
+```
+Doc type: matrika/krst  (or matrika/sobas, matrika/umrti)
+Event: <kind> <ISO date> [@ <place id>]
+People: "<Name as written>" (<role>[, target]), ...
+Places: "<Place as written>" (<role>)
+Source: <archive / fond / book, page, entry>
+```
+
+- `Doc type` is required and must be one of: matrika/krst, matrika/sobas, matrika/umrti, census, letter,
+  kronika, school, certificate, court, religious, newspaper, other.
+- Roles: child, father, mother, spouse, groom, bride, godparent, witness, priest, registrar, informant,
+  deceased, sender, recipient, resident, other. Exactly one role per person.
+- Write persons and places as quoted names. NEVER invent a tree id (`I0123`): linking to the tree is a
+  separate reviewed step.
+- List only people named in the target's own entry; flag the target with `target` (both spouses for a marriage).
+- Dates ISO: `1887-03-04`, `1887-03`, `1887`, `~1887`; the transcription keeps the date as written.
+
 ## 4. Check before saying done
 
 - The file names only the target (and the people inside their own entry).
@@ -124,3 +146,4 @@ user which values you changed so they can re-check them. To find the files still
 - Every date and name matches the image (a file name date that differs is noted, see above); doubtful readings are marked, not smoothed over.
 - Tell the user: which entry you took (line or number on the page), what was doubtful, and the path
   written. If the page held other entries you skipped, say so in one line without listing them.
+- The tag block is present, `Doc type` is from the list and no tree id was invented.

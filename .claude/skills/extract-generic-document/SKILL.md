@@ -72,6 +72,28 @@ Every file is a machine transcription and carries the review line above. A human
 flag a human set; if asked to edit a reviewed file, keep the flag and tell the user which values you
 changed. Find waiting files: `grep -rl "Review status: NOT REVIEWED" <folder>`.
 
+## Tag block (mandatory)
+
+Directly under the `Review status:` line (blank line before and after) add a machine-readable block so the file can be
+searched by person, place and type. Format and rules: `docs/superpowers/specs/2026-12-20-md-tag-block-design.md`.
+
+```
+Doc type: <type from the list>
+Event: <kind> <ISO date> [@ <place id>]
+People: "<Name as written>" (<role>[, target]), ...
+Places: "<Place as written>" (<role>)
+Source: <archive / fond / book, page, entry>
+```
+
+- `Doc type` is required and must be one of: matrika/krst, matrika/sobas, matrika/umrti, census, letter,
+  kronika, school, certificate, court, religious, newspaper, other.
+- Roles: child, father, mother, spouse, groom, bride, godparent, witness, priest, registrar, informant,
+  deceased, sender, recipient, resident, other. Exactly one role per person.
+- Write persons and places as quoted names. NEVER invent a tree id (`I0123`): linking to the tree is a
+  separate reviewed step.
+- List only people named in the target's own entry; flag the target with `target` (both spouses for a marriage).
+- Dates ISO: `1887-03-04`, `1887-03`, `1887`, `~1887`; the transcription keeps the date as written.
+
 ## Before saying done
 
 - Transcript is complete and matches the image; doubtful readings are marked, not smoothed over.
@@ -79,3 +101,4 @@ changed. Find waiting files: `grep -rl "Review status: NOT REVIEWED" <folder>`.
 - Review line present; Translation section present only for languages outside sk/cs/de/en; Hungarian and Latin have the whole text translated into both English and Slovak.
 - Tell the user: path written, document language, doubtful values, anything inconsistent inside the
   document (for example two different years for the same event).
+- The tag block is present, `Doc type` is from the list and no tree id was invented.
