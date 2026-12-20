@@ -23,6 +23,8 @@ dna_app = typer.Typer(no_args_is_help=True,
 app.add_typer(dna_app, name="dna")
 gramps_app = typer.Typer(no_args_is_help=True, help="Log in to and check the Gramps Web server used for write-back.")
 app.add_typer(gramps_app, name="gramps")
+tags_app = typer.Typer(no_args_is_help=True, help="Check and backfill the tag block of transcription MD files.")
+app.add_typer(tags_app, name="tags")
 
 
 @app.callback()

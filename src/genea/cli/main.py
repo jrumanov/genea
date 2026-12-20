@@ -16,6 +16,7 @@ from genea.cli import (  # noqa: E402,F401
     querycmds,
     scancmds,
     summarycmds,
+    tagcmds,
     transcribecmds,
 )
 from genea.cli.app import app  # noqa: E402
