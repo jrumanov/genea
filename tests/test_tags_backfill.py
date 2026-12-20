@@ -142,3 +142,21 @@ def test_counterpart_matches(md, image):
 ])
 def test_counterpart_rejects(md, image):
     assert not is_counterpart(md, image)
+
+
+@pytest.mark.parametrize("body", [
+    "Review status: NOT REVIEWED (x)\nImmediate text\n",             # no blank line after the anchor
+    "# Title\n\nSome letter text\n",                                 # no flag lines, a title
+    "Plain text only\n",                                             # nothing to anchor on
+    "Review status: NOT REVIEWED (x)\n\nSome text\n",
+])
+def test_block_always_parses_and_text_survives(tmp_path, body):
+    path = tmp_path / "1887_03_04-Kollar_Jozef-rodny_zaznam.md"
+    path.write_text(body, encoding="utf-8", newline="")
+    assert apply_block(path) is True
+    text = path.read_text(encoding="utf-8")
+    block = parse_block(text)  # raises TagError if text runs into the block
+    assert block.doc_type == "birth certificate"
+    for line in body.splitlines():
+        assert line in text
+    assert apply_block(path) is False

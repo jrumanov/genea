@@ -113,8 +113,11 @@ def apply_block(md_path: Path, block: TagBlock | None = None) -> bool:
     at = next((i for i, l in enumerate(lines) if l.startswith("Entry region:")), None)
     if at is None:
         at = next((i for i, l in enumerate(lines) if l.startswith("Review status:")), None)
-    if at is None:
-        return False
-    lines[at + 1:at + 1] = ["", *render_block(block).rstrip("\n").split("\n")]
+    if at is None:  # no flag lines: under a leading `# Title`, else at the very top
+        at = 0 if lines and lines[0].startswith("#") else -1
+    after = lines[at + 1:]
+    if after and not after[0].strip():
+        after = after[1:]  # the blank line that followed the anchor now follows the block
+    lines = [*lines[:at + 1], *([""] if at >= 0 else []), *render_block(block).rstrip("\n").split("\n"), "", *after]
     md_path.write_text(newline.join(lines), encoding="utf-8", newline="")
     return True
