@@ -276,3 +276,38 @@ def link(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file
         reviewed = "Review status: reviewed" in text
         common.console.print(f"Written {escape(kb.rel(Path(file_path)))}"
                              + (" (reviewed file: re-check the changed values)" if reviewed else ""))
+
+
+@tags_app.command("parents")
+def parents(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file or a folder"),
+            apply: bool = typer.Option(False, "--apply", help="Write the parents into the People lines")) -> None:
+    """Add the tree parents (father, mother) of the linked child to birth certificates; dry run unless --apply."""
+    from genea.tags_parents import add_parents, child_target, parents_in_tree
+
+    kb = common.open_kb(ctx)
+    files = sorted(path.rglob("*.md")) if path.is_dir() else [path]
+    trees = load_trees(kb.meta_dir)
+    conn = open_index(kb, common.get_embedder(kb))
+    changed = 0
+    try:
+        geds = [r[0] for r in conn.execute("SELECT DISTINCT ged_file FROM persons")]
+        for f in files:
+            text = f.read_text(encoding="utf-8-sig")
+            try:
+                block = parse_block(text)
+            except TagError:
+                continue
+            child = child_target(block) if block else None
+            tree = tree_of(kb.rel(f), trees, geds)
+            if child is None or tree is None:
+                continue
+            new = add_parents(text, block, parents_in_tree(conn, tree, f"@{child}@"))
+            if new == text:
+                continue
+            changed += 1
+            common.console.print(f"{'Written' if apply else 'Would add to'} {escape(kb.rel(f))}")
+            if apply:
+                f.write_text(new, encoding="utf-8", newline="")
+    finally:
+        conn.close()
+    common.console.print(f"{changed} file(s) {'changed' if apply else 'would change'}.")
