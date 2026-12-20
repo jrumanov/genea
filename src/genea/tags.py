@@ -71,6 +71,42 @@ def load_vocab(meta_dir: Path) -> Vocab:
     return Vocab(DEFAULT_DOC_TYPES | frozenset(sections["doc_types"]), DEFAULT_ROLES | frozenset(sections["roles"]))
 
 
+def load_trees(meta_dir: Path) -> dict[str, str]:
+    """`<meta_dir>/trees.yaml`: which tree the ids of a KB folder belong to (tree ids repeat across trees).
+    Format: a `trees:` section with lines `<top-level folder>: <GEDCOM file name or stem>`."""
+    path = Path(meta_dir) / "trees.yaml"
+    if not path.is_file():
+        return {}
+    trees: dict[str, str] = {}
+    in_trees = False
+    for raw in path.read_text(encoding="utf-8-sig").splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if not line.startswith(" "):
+            in_trees = line.strip() == "trees:"
+        elif in_trees and ":" in line:
+            folder, _, tree = line.partition(":")
+            trees[folder.strip()] = tree.strip()
+    return trees
+
+
+def tree_of(rel_path: str, trees: dict[str, str], ged_files: list[str]) -> str | None:
+    """The GEDCOM file (as stored in the index) whose ids a file under `rel_path` uses; None when its top-level
+    folder has no entry in trees.yaml or the entry matches no indexed tree."""
+    wanted = trees.get(rel_path.replace("\\", "/").split("/", 1)[0])
+    if not wanted:
+        return None
+    return next((g for g in ged_files if Path(g).name == wanted or Path(g).stem == Path(wanted).stem), None)
+
+
+def in_tree(rel_path: str, ged_file: str, trees: dict[str, str], ged_files: list[str]) -> bool:
+    """Whether a tag-block id in the file `rel_path` can mean a person of `ged_file`: true when the file's folder
+    has no (usable) trees.yaml entry, else only for the folder's tree."""
+    tree = tree_of(rel_path, trees, ged_files)
+    return tree is None or tree == ged_file
+
+
 def _split_top(value: str) -> list[str]:
     """Split on commas outside double quotes and parentheses."""
     parts, buf, depth, quoted = [], [], 0, False

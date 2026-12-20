@@ -80,3 +80,17 @@ def test_vocab_subset_of_image_tags(cli, kb_with_images, monkeypatch):
     assert r.exit_code == 0 and "diary" in (kb.meta_dir / "vocab.yaml").read_text(encoding="utf-8")
     r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab", "--add", "travel card"])
     assert r.exit_code == 1  # excluded identity document
+
+
+def test_check_id_must_exist_in_the_folder_tree(kb, cli):
+    from genea.index.db import open_index
+    conn = open_index(kb, FakeEmbedder())
+    ged = conn.execute("SELECT DISTINCT ged_file FROM persons").fetchone()[0]
+    conn.close()
+    (kb.root / "Fam").mkdir()
+    (kb.meta_dir / "trees.yaml").write_text(f"trees:\n  Fam: {ged.split('/')[-1]}\n", encoding="utf-8")
+    ok = _md(kb, f"Doc type: letters\nPeople: {_xref(kb)} (sender)\n\ntext\n", "Fam/ok.md")
+    bad = _md(kb, "Doc type: letters\nPeople: I99999 (sender)\n\ntext\n", "Fam/bad.md")
+    assert cli("tags", "check", ok).exit_code == 0
+    result = cli("tags", "check", bad)
+    assert result.exit_code == 1 and "is not in" in result.output

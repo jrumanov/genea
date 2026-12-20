@@ -67,3 +67,24 @@ def test_load_vocab_file(tmp_path):
     assert "diary" in vocab.doc_types and "owner" in vocab.roles
     assert "census" in load_vocab(tmp_path).doc_types  # extends the defaults
     assert "diary" not in load_vocab(tmp_path / "missing").doc_types
+
+
+def test_load_trees_and_tree_of(tmp_path):
+    from genea.tags import load_trees, tree_of
+    (tmp_path / "trees.yaml").write_text("# c\ntrees:\n  Jakub: latest_a.ged\n  Deni: latest_b\nother:\n  X: y\n", encoding="utf-8")
+    trees = load_trees(tmp_path)
+    assert trees == {"Jakub": "latest_a.ged", "Deni": "latest_b"}
+    geds = ["_t/latest_a.ged", "_t/latest_b.ged"]
+    assert tree_of("Jakub/03 documents/x.md", trees, geds) == "_t/latest_a.ged"
+    assert tree_of("Deni/x.md", trees, geds) == "_t/latest_b.ged"
+    assert tree_of("Nada/x.md", trees, geds) is None
+    assert load_trees(tmp_path / "missing") == {}
+
+
+def test_in_tree_filters_only_folders_with_an_entry():
+    from genea.tags import in_tree
+    trees, geds = {"Jakub": "latest_a.ged"}, ["_t/latest_a.ged", "_t/latest_b.ged"]
+    assert in_tree("Jakub/x.md", "_t/latest_a.ged", trees, geds)
+    assert not in_tree("Jakub/x.md", "_t/latest_b.ged", trees, geds)
+    assert in_tree("Other/x.md", "_t/latest_b.ged", trees, geds)  # no entry: ambiguous as before
+    assert in_tree("Jakub/x.md", "_t/latest_b.ged", {}, [])

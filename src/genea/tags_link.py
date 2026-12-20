@@ -77,28 +77,30 @@ def _score(conn, block: TagBlock, person: PersonRef, ged: str, xref: str, target
     return round(score, 2)
 
 
-def _candidates(conn, ref: str) -> list[tuple[str, str]]:
+def _candidates(conn, ref: str, ged_file: str | None = None) -> list[tuple[str, str]]:
     tokens = normalize(ref).split()
     if not tokens:
         return []
+    where = " AND ".join("names_norm LIKE ?" for _ in tokens) + (" AND ged_file = ?" if ged_file else "")
     return [(r["ged_file"], r["xref"]) for r in conn.execute(
-        "SELECT ged_file, xref FROM persons WHERE " + " AND ".join("names_norm LIKE ?" for _ in tokens),
-        [f"%{t}%" for t in tokens])]
+        "SELECT ged_file, xref FROM persons WHERE " + where, [f"%{t}%" for t in tokens] + ([ged_file] if ged_file else []))]
 
 
-def propose_links(conn: sqlite3.Connection, path: Path, block: TagBlock) -> list[Proposal]:
-    """One proposal per quoted person, targets first (parents are checked against the resolved target)."""
+def propose_links(conn: sqlite3.Connection, path: Path, block: TagBlock, ged_file: str | None = None) -> list[Proposal]:
+    """One proposal per quoted person, targets first (parents are checked against the resolved target). With
+    `ged_file` only that tree is searched (the tree of the KB folder, see trees.yaml)."""
     quoted = [p for p in block.people if not p.linked]
     order = sorted(quoted, key=lambda p: not (p.role in _TARGET_ROLES or p.target))
     target_xrefs: list[tuple[str, str]] = []
     for p in block.people:  # targets already linked by id
         if p.linked and p.target:
             target_xrefs += [(g, f"@{p.ref.strip('@')}@") for (g,) in
-                             conn.execute("SELECT ged_file FROM persons WHERE xref = ?", (f"@{p.ref.strip('@')}@",))]
+                             conn.execute("SELECT ged_file FROM persons WHERE xref = ?", (f"@{p.ref.strip('@')}@",))
+                             if ged_file is None or g == ged_file]
     proposals = []
     for person in order:
         scored = []
-        for ged, xref in _candidates(conn, person.ref):
+        for ged, xref in _candidates(conn, person.ref, ged_file):
             row = conn.execute("SELECT given, surname FROM persons WHERE ged_file = ? AND xref = ?", (ged, xref)).fetchone()
             events = event_rows(conn, ged, xref)
             birth = first_event(events, BIRTH_TYPES)

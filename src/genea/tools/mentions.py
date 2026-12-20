@@ -6,6 +6,7 @@ import json
 import math
 
 from genea.index.indexer import EXACT, VARIANT, name_forms
+from genea.tags import in_tree, load_trees
 from genea.text import match_span, normalize, snippet
 from genea.tools.base import ToolContext, ToolError, parse_person_id
 from genea.tools.excluded import excluded_paths
@@ -37,10 +38,12 @@ def _match(confidence: float) -> str:
 def _tagged_files(ctx: ToolContext, ged: str, xref: str, banned: set[str]) -> dict[str, list[str]]:
     """Files whose tag block names this person by tree id -> roles (sorted, unique)."""
     found: dict[str, set[str]] = {}
+    trees = load_trees(ctx.kb.meta_dir)
+    geds = [r[0] for r in ctx.conn.execute("SELECT DISTINCT ged_file FROM persons")] if trees else []
     for row in ctx.conn.execute(
             "SELECT f.path, d.role FROM doc_people d JOIN files f ON f.id = d.file_id "
             "WHERE d.xref = ? AND d.linked = 1", (xref,)):
-        if row["path"] not in banned:
+        if row["path"] not in banned and in_tree(row["path"], ged, trees, geds):
             found.setdefault(row["path"], set()).add(row["role"])
     return {path: sorted(roles) for path, roles in found.items()}
 

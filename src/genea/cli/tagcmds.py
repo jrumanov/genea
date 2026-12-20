@@ -14,7 +14,7 @@ from genea.cli.app import app, tags_app
 from genea.index.db import open_index
 from genea.index.indexer import scan_files
 from genea.kb import KnowledgeBase
-from genea.tags import TagError, load_vocab, parse_block, validate
+from genea.tags import TagError, load_trees, load_vocab, parse_block, tree_of, validate
 from genea.text import normalize
 
 
@@ -32,9 +32,14 @@ def _xref(ref: str) -> str:
 
 def check_files(kb: KnowledgeBase, conn: sqlite3.Connection, paths: list[Path]) -> list[Finding]:
     vocab = load_vocab(kb.meta_dir)
+    trees = load_trees(kb.meta_dir)
+    all_geds = [r[0] for r in conn.execute("SELECT DISTINCT ged_file FROM persons")]
     findings: list[Finding] = []
     for path in paths:
         rel = kb.rel(path)
+        tree = tree_of(rel, trees, all_geds)
+        if trees and rel.replace("\\", "/").split("/", 1)[0] in trees and tree is None:
+            findings.append(Finding(rel, None, "error", "trees.yaml names a tree that is not indexed"))
         try:
             block = parse_block(path.read_text(encoding="utf-8-sig"))
         except TagError as exc:
@@ -47,7 +52,10 @@ def check_files(kb: KnowledgeBase, conn: sqlite3.Connection, paths: list[Path]) 
         for person in block.people:
             if person.linked:
                 geds = [r[0] for r in conn.execute("SELECT ged_file FROM persons WHERE xref = ?", (_xref(person.ref),))]
-                if not geds:
+                if tree is not None:
+                    if tree not in geds:
+                        findings.append(Finding(rel, None, "error", f"person id {person.ref} is not in {Path(tree).name}"))
+                elif not geds:
                     findings.append(Finding(rel, None, "error", f"person id {person.ref} is not in the tree"))
                 elif len(geds) > 1:
                     findings.append(Finding(rel, None, "warn",
@@ -57,6 +65,7 @@ def check_files(kb: KnowledgeBase, conn: sqlite3.Connection, paths: list[Path]) 
                 rows = conn.execute("SELECT ged_file, xref FROM persons WHERE "
                                     + " AND ".join("names_norm LIKE ?" for _ in tokens),
                                     [f"%{t}%" for t in tokens]).fetchall() if tokens else []
+                rows = [r for r in rows if tree is None or r[0] == tree]
                 if len(rows) == 1:
                     findings.append(Finding(rel, None, "info",
                                             f"{person.ref!r} matches exactly one tree person: {rows[0][1].strip('@')}"))
@@ -227,14 +236,16 @@ def link(ctx: typer.Context, path: Path = typer.Argument(..., help="One .md file
     files = sorted(path.rglob("*.md")) if path.is_dir() else [path]
     conn = open_index(kb, common.get_embedder(kb))
     proposals = []
+    trees = load_trees(kb.meta_dir)
     try:
+        geds = [r[0] for r in conn.execute("SELECT DISTINCT ged_file FROM persons")]
         for f in files:
             try:
                 block = parse_block(f.read_text(encoding="utf-8-sig"))
             except TagError:
                 continue  # for `tags check`
             if block is not None:
-                proposals += propose_links(conn, f, block)
+                proposals += propose_links(conn, f, block, tree_of(kb.rel(f), trees, geds))
     finally:
         conn.close()
     for n, p in enumerate(proposals, start=1):

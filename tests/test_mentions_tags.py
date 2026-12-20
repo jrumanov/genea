@@ -52,3 +52,16 @@ def test_untagged_files_not_flagged(world):
     kb, pid, row = world
     ctx = _reindex(kb, {"textonly.md": f"{row['given']} {row['surname']} was here.\n"})
     assert all(not f.tagged for f in documents_about(ctx, pid).files if f.file == "textonly.md")
+
+
+def test_folder_tree_hides_files_of_another_tree(world):
+    kb, pid, row = world
+    xref = row["xref"].strip("@")
+    (kb.root / "Fam").mkdir()
+    (kb.meta_dir / "trees.yaml").write_text("trees:\n  Fam: some_other_tree.ged\n", encoding="utf-8")
+    ctx = _reindex(kb, {"Fam/a.md": f"Doc type: letters\nPeople: {xref} (sender)\n\ntext\n"})
+    # entry names a tree that is not indexed -> no usable entry -> ambiguous as before (still listed)
+    assert any(f.file.endswith("a.md") for f in documents_about(ctx, pid).files)
+    ged = row["ged_file"].split("/")[-1]
+    (kb.meta_dir / "trees.yaml").write_text(f"trees:\n  Fam: {ged}\n", encoding="utf-8")
+    assert any(f.file.endswith("a.md") for f in documents_about(ctx, pid).files)
