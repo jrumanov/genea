@@ -19,6 +19,7 @@ from genea.tools.models import DocHit, DocumentText, ImageOut, ImageResult, Sear
 
 RRF_K = 60
 CANDIDATES = 100
+FILTERED_CANDIDATES = 1000  # a filter drops candidates after ranking, so rank deeper
 
 
 def _fts_query(text: str) -> str | None:
@@ -28,7 +29,31 @@ def _fts_query(text: str) -> str | None:
     return " OR ".join(f'"{t}"*' if len(t) >= PREFIX_MIN else f'"{t}"' for t in tokens) or None
 
 
-def search_documents(ctx: ToolContext, query: str, k: int = 8, per_file: int = 1) -> SearchResult:
+def _filtered_files(ctx: ToolContext, doc_type: str | None, person_id: str | None, place: str | None) -> set[int] | None:
+    """File ids that satisfy every given tag filter (AND); None when no filter is given."""
+    if not (doc_type or person_id or place):
+        return None
+    allowed: set[int] | None = None
+
+    def narrow(ids: set[int]) -> None:
+        nonlocal allowed
+        allowed = ids if allowed is None else allowed & ids
+
+    if doc_type:
+        narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_tags WHERE doc_type = ?",
+                                               (doc_type.strip().lower(),))})
+    if person_id:
+        _, xref = parse_person_id(ctx, person_id)
+        narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_people WHERE xref = ? AND linked = 1",
+                                               (xref,))})
+    if place:
+        narrow({r[0] for r in ctx.conn.execute("SELECT file_id FROM doc_places WHERE ref_norm = ?",
+                                               (normalize(place),))})
+    return allowed or set()
+
+
+def search_documents(ctx: ToolContext, query: str, k: int = 8, per_file: int = 1, doc_type: str | None = None,
+                     person_id: str | None = None, place: str | None = None) -> SearchResult:
     """Hybrid search: FTS5 (BM25) + vector KNN, merged with reciprocal rank fusion. Up to `k` files, each with up to
     its best `per_file` chunks as space allows: passages are cut around the match and, if needed, extra chunks and
     then the worst files are dropped so the whole result fits tool_output_chars (more_files/more_chunks count them)."""
@@ -36,12 +61,14 @@ def search_documents(ctx: ToolContext, query: str, k: int = 8, per_file: int = 1
         raise ToolError("Give a search query.")
     k = max(1, min(k, 20))
     per_file = max(1, min(per_file, 5))
+    allowed = _filtered_files(ctx, doc_type, person_id, place)
+    candidates = CANDIDATES if allowed is None else FILTERED_CANDIDATES
     scores: dict[int, float] = {}
     fts = _fts_query(query)
     if fts:
         rows = ctx.conn.execute(
             "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT ?",
-            (fts, CANDIDATES)).fetchall()
+            (fts, candidates)).fetchall()
         for rank, row in enumerate(rows, start=1):
             scores[row[0]] = scores.get(row[0], 0.0) + 1 / (RRF_K + rank)
     note = None
@@ -49,7 +76,7 @@ def search_documents(ctx: ToolContext, query: str, k: int = 8, per_file: int = 1
         vector = ctx.embedder.embed([query])[0]
         rows = ctx.conn.execute(
             "SELECT chunk_id FROM chunks_vec WHERE embedding MATCH ? AND k = ? ORDER BY distance",
-            (sqlite_vec.serialize_float32(vector), CANDIDATES)).fetchall()
+            (sqlite_vec.serialize_float32(vector), candidates)).fetchall()
         for rank, row in enumerate(rows, start=1):
             scores[row[0]] = scores.get(row[0], 0.0) + 1 / (RRF_K + rank)
     except EmbeddingError as exc:
@@ -60,6 +87,8 @@ def search_documents(ctx: ToolContext, query: str, k: int = 8, per_file: int = 1
     for chunk_id, score in ranked:
         if chunk_id in file_of:  # a vector row without a chunk row is skipped, not a KeyError
             groups.setdefault(file_of[chunk_id], []).append((chunk_id, score))
+    if allowed is not None:
+        groups = {fid: chunks for fid, chunks in groups.items() if fid in allowed}
     for path in excluded_paths(ctx.conn):
         row = ctx.conn.execute("SELECT id FROM files WHERE path = ?", (path,)).fetchone()
         if row:
