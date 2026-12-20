@@ -1,3 +1,4 @@
+import pytest
 from genea.tags import parse_block
 from genea.tags_backfill import apply_block, derive_block
 
@@ -101,3 +102,31 @@ def test_apply_with_given_block(tmp_path):
     path.write_text("Review status: NOT REVIEWED (x)\n\nText\n", encoding="utf-8")
     block = derive(path, [["letters"]], V).block
     assert apply_block(path, block) is True and "Doc type: letters" in path.read_text(encoding="utf-8")
+
+
+from genea.tags_backfill import is_counterpart  # noqa: E402
+
+
+@pytest.mark.parametrize("md, image", [
+    ("1956_01_28-babka_r_1754a", "1956_01_28-babka_r_1754a1"),
+    ("1948_10_12-tono_141", "1948_10_12-tono_141-000"),
+    ("1984_12_00-fabik_1410", "1984_12_00-fabik_1410a2"),
+    ("1928_06_06-Weiss_Adalbert-totbeschauprotokoll_b", "1928_06_06-Weiss_Adalbert-totbeschauprotokoll_a3"),
+    ("1954_03_26-bielik_brigita", "1954_03_26-bielik_brigita_a1"),
+    ("1875_03_02-Roth_Bertha-svadobny_zaznam", "1875_03_02-Roth_Bertha-svadobny_zaznam_2"),
+    ("x", "x"),
+    ("1969_01_21-novak_d054aa", "1969_01_21-novak_d054a1"),
+    ("1974_10_29-tono_249", "1974_10_29-tono_249-000a1"),
+])
+def test_counterpart_matches(md, image):
+    assert is_counterpart(md, image)
+
+
+@pytest.mark.parametrize("md, image", [
+    ("1984_12_00-fabik_141", "1984_12_00-fabik_1410a1"),
+    ("1984_12_00-fabik_14", "1984_12_00-fabik_141"),
+    ("1984_12_00-fabik_1410", "1984_12_00-mamina_1876a1"),
+    ("1954_03_26-bielik_brigita", "1954_03_26-bielik_brigita_dokument"),
+])
+def test_counterpart_rejects(md, image):
+    assert not is_counterpart(md, image)

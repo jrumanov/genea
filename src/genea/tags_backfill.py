@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from genea.counterpart import is_counterpart  # noqa: F401  (re-exported)
 from genea.tags import PersonRef, TagBlock, Vocab, parse_block, render_block
 from genea.text import normalize
 from genea.tools.excluded import EXCLUDED_TAGS

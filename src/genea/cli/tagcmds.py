@@ -100,8 +100,9 @@ def _counterparts(kb: KnowledgeBase, md: Path, by_dir: dict) -> list[list[str]]:
     from pathlib import PurePosixPath
 
     rel = PurePosixPath(kb.rel(md))
-    return [kws for stem, kws in by_dir.get(str(rel.parent), [])
-            if stem == rel.stem or stem.startswith(rel.stem + "_")]
+    from genea.tags_backfill import is_counterpart
+
+    return [kws for stem, kws in by_dir.get(str(rel.parent), []) if is_counterpart(rel.stem, stem)]
 
 
 @tags_app.command("backfill")

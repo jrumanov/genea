@@ -67,3 +67,19 @@ def test_find_images_skips_excluded(tagged):
 def test_read_document_refuses_excluded(tagged):
     with pytest.raises(ToolError, match="excluded"):
         read_document(tagged, "docs/zapis.md")
+
+
+def test_md_of_excluded_image_with_page_marker_variants_is_hidden():
+    import sqlite3
+    import json
+    from genea.tools.excluded import excluded_paths
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript("CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT); "
+                       "CREATE TABLE images (file_id INTEGER, keywords TEXT);")
+    conn.execute("INSERT INTO files VALUES (1, 'd/1946_01_25-novak_d022a1.jpg')")
+    conn.execute("INSERT INTO images VALUES (1, ?)", (json.dumps(["travel card"]),))
+    for i, name in enumerate(["1946_01_25-novak_d022.md", "1946_01_25-novak_d022a.md", "other.md"], start=2):
+        conn.execute("INSERT INTO files VALUES (?, ?)", (i, f"d/{name}"))
+    hidden = excluded_paths(conn)
+    assert "d/1946_01_25-novak_d022.md" in hidden and "d/other.md" not in hidden
