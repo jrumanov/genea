@@ -6,6 +6,8 @@ import json
 import sqlite3
 from pathlib import PurePosixPath
 
+from genea.counterpart import is_counterpart
+
 EXCLUDED_TAGS = frozenset({"travel card", "resident permit", "id card", "driving license",
                            "health insurance card"})
 
@@ -20,7 +22,6 @@ def excluded_paths(conn: sqlite3.Connection) -> set[str]:
     found = {str(p) for p in images}
     for row in conn.execute("SELECT path FROM files WHERE path LIKE '%.md'"):
         md = PurePosixPath(row["path"])
-        if any(md.parent == image.parent and (image.stem == md.stem or image.stem.startswith(md.stem + "_"))
-               for image in images):
+        if any(md.parent == image.parent and is_counterpart(md.stem, image.stem) for image in images):
             found.add(row["path"])
     return found
