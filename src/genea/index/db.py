@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from genea.index.embed import Embedder
     from genea.kb import KnowledgeBase
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 _SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -122,6 +122,34 @@ CREATE TABLE links (
 );
 CREATE INDEX links_person ON links (person_ged_file, person_xref);
 CREATE INDEX links_source ON links (source_kind, source_id);
+CREATE TABLE doc_tags (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    doc_type TEXT NOT NULL,
+    source TEXT
+);
+CREATE TABLE doc_people (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    xref TEXT,
+    ref TEXT NOT NULL,
+    linked INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    target INTEGER NOT NULL
+);
+CREATE INDEX doc_people_xref ON doc_people (xref);
+CREATE INDEX doc_people_file ON doc_people (file_id);
+CREATE TABLE doc_places (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    ref TEXT NOT NULL,
+    ref_norm TEXT NOT NULL,
+    role TEXT
+);
+CREATE INDEX doc_places_norm ON doc_places (ref_norm);
+CREATE TABLE doc_events (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    date_from TEXT,
+    date_to TEXT
+);
 """
 
 

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import sqlite_vec
 
+from genea.index.tagindex import store_tags
 from genea.declension import given_cases, surname_cases
 from genea.exiftool import ExifToolError
 from genea.index.db import open_index, set_index_state
@@ -159,6 +160,9 @@ def _ingest_doc(conn, kb, embedder, path, file_id, digest="", pending_reason=NOT
         conn.execute("INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)", (chunk_id, indexed))
         conn.execute("INSERT INTO chunks_vec (chunk_id, embedding) VALUES (?, ?)",
                      (chunk_id, sqlite_vec.serialize_float32(vector)))
+    if path.suffix.lower() == ".md":
+        text = "\n".join(page.text for page in extract.pages)
+        message = store_tags(conn, file_id, text) or message
     return "ok", message
 
 
