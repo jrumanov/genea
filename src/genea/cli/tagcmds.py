@@ -81,3 +81,36 @@ def check(ctx: typer.Context, path: Path | None = typer.Argument(None, help="One
     common.console.print(f"{len(paths)} files, {len(paths) - without} with a block, "
                          f"{sum(f.level == 'error' for f in findings)} errors.")
     raise typer.Exit(1 if any(f.level == "error" for f in findings) else 0)
+
+
+@tags_app.command("backfill")
+def backfill(ctx: typer.Context, path: Path | None = typer.Argument(None, help="One .md file or folder; default: whole KB"),
+             apply: bool = typer.Option(False, "--apply", help="Write the blocks (default: dry run)")) -> None:
+    """Add a block derived from the register file name to MD files that have none (names only, no tree ids)."""
+    import time
+
+    from genea.tags_backfill import apply_block, derive_block
+
+    kb = common.open_kb(ctx)
+    if path is None:
+        paths = [p for p, kind in scan_files(kb) if p.suffix.lower() == ".md"]
+    elif path.is_dir():
+        paths = sorted(path.rglob("*.md"))
+    else:
+        paths = [path]
+    changed, log = [], []
+    for p in paths:
+        try:
+            has = parse_block(p.read_text(encoding="utf-8-sig")) is not None
+        except TagError:
+            has = True  # a broken block is for `tags check`, never overwritten here
+        if has or derive_block(p) is None:
+            continue
+        if not apply or apply_block(p):
+            changed.append(p)
+            log.append(kb.rel(p))
+    verb = "added to" if apply else "would be added to"
+    common.console.print(f"Tag block {verb} {len(changed)} of {len(paths)} files.")
+    if apply and log:
+        kb.logs_dir.mkdir(parents=True, exist_ok=True)
+        (kb.logs_dir / f"tags_backfill_{time.strftime('%Y%m%d_%H%M%S')}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
