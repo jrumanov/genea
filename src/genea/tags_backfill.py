@@ -55,17 +55,35 @@ class Derived:
     source: str  # "name" | "image" | "name+image" | "ambiguous" | "excluded" | "none"
 
 
+_KRONIKA = re.compile(r"^_kronika(?P<vol>[^_]*)_(?P<year>\d{4})(?:-(?P<month>\d{2}))?$")
+
+
+def _ordered_types(image_keywords: list[list[str]], vocab: Vocab) -> list[str]:
+    """Vocabulary doc types on the images, in order of first appearance (images in the order given)."""
+    found: list[str] = []
+    for keywords in image_keywords:
+        for keyword in keywords:
+            word = keyword.strip().lower()
+            if word in vocab.doc_types and word not in found:
+                found.append(word)
+    return found
+
+
 def derive(md_path: Path, image_keywords: list[list[str]], vocab: Vocab) -> Derived:
     """Block from the file name, completed by the keywords of the image(s) next to the MD: the file name wins for
-    the doc type and the target people; the image gives the doc type when the name has none, and its person
-    keywords are added as quoted names with the role `other`."""
+    the doc type and the target people; the image gives the doc type when the name has none (the tag that
+    appears first wins when there are several), and its person keywords are added as quoted names with the
+    role `other`. A chronicle month (`_kronika1_1981-01.md`) is a `kronika` once that is in the vocabulary."""
     lowered = [{k.strip().lower() for k in kws} for kws in image_keywords]
     if any(EXCLUDED_TAGS & kws for kws in lowered):
         return Derived(None, "excluded")
     named = derive_block(md_path)
-    types = sorted({t for kws in lowered for t in kws & vocab.doc_types})
-    if named is None and len(types) != 1:
-        return Derived(None, "ambiguous" if types else "none")
+    types = _ordered_types(image_keywords, vocab)
+    if named is None and (chronicle := _KRONIKA.match(md_path.stem)) and "kronika" in vocab.doc_types:
+        date = "-".join(x for x in (chronicle["year"], chronicle["month"]) if x)
+        return Derived(TagBlock("kronika", [f"chronicle {date}"], []), "name")
+    if named is None and not types:
+        return Derived(None, "none")
     people: list[PersonRef] = list(named.people) if named else []
     seen = {normalize(p.ref) for p in people}
     added = False
@@ -77,7 +95,7 @@ def derive(md_path: Path, image_keywords: list[list[str]], vocab: Vocab) -> Deri
                 people.append(PersonRef(keyword, False, "other", False))
                 added = True
     if named is None:
-        return Derived(TagBlock(types[0], [], people), "image")
+        return Derived(TagBlock(types[0], [], people), "image" if len(types) == 1 else "image (first of several)")
     return Derived(TagBlock(named.doc_type, named.events, people), "name+image" if added or types else "name")
 
 

@@ -78,8 +78,20 @@ def test_name_wins_and_image_adds_people(tmp_path):
     assert [p.ref for p in d.block.people] == ["Kollar Jozef", "Bielik Brigita"]  # no duplicate of the target
 
 
-def test_two_doc_type_tags_without_name_is_ambiguous(tmp_path):
-    assert derive(tmp_path / "x.md", [["census", "letters"]], V).source == "ambiguous"
+def test_several_doc_type_tags_first_appearance_wins(tmp_path):
+    d = derive(tmp_path / "x.md", [["1950s", "foster care", "adoption"], ["adoption"]], V)
+    assert d.block.doc_type == "foster care" and d.source == "image (first of several)"
+    d = derive(tmp_path / "x.md", [["adoption"], ["foster care", "adoption"]], V)
+    assert d.block.doc_type == "adoption"  # first image first
+
+
+def test_kronika_month_only_when_in_vocabulary(tmp_path):
+    md = tmp_path / "_kronika1_1981-01.md"
+    assert derive(md, [["1982"]], V).block is None
+    v = Vocab(V.doc_types | {"kronika"}, V.roles)
+    d = derive(md, [["1982"]], v)
+    assert d.block.doc_type == "kronika" and d.block.events == ["chronicle 1981-01"]
+    assert derive(tmp_path / "_kronika4.md", [], v).block is None
 
 
 def test_no_tag_no_image_is_none(tmp_path):

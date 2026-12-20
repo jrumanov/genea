@@ -102,7 +102,7 @@ def _counterparts(kb: KnowledgeBase, md: Path, by_dir: dict) -> list[list[str]]:
     rel = PurePosixPath(kb.rel(md))
     from genea.tags_backfill import is_counterpart
 
-    return [kws for stem, kws in by_dir.get(str(rel.parent), []) if is_counterpart(rel.stem, stem)]
+    return [kws for stem, kws in sorted(by_dir.get(str(rel.parent), [])) if is_counterpart(rel.stem, stem)]
 
 
 @tags_app.command("backfill")
@@ -143,12 +143,11 @@ def backfill(ctx: typer.Context, path: Path | None = typer.Argument(None, help="
             changed.append(p)
             log.append(f"{kb.rel(p)}\t{result.source}")
     verb = "added to" if apply else "would be added to"
-    detail = ", ".join(f"{n} from {k}" for k, n in sorted(counts.items()) if k in ("name", "image", "name+image"))
-    skipped = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()) if k in ("ambiguous", "excluded", "none"))
+    detail = ", ".join(f"{n} from {k}" for k, n in sorted(counts.items()) if k in ("name", "image", "image (first of several)", "name+image"))
+    skipped = ", ".join(f"{n} {k}" for k, n in sorted(counts.items()) if k in ("excluded", "none"))
     common.console.print(f"Tag block {verb} {len(changed)} of {len(paths)} files ({detail or 'none'}).")
     if skipped:
-        common.console.print(f"Skipped: {skipped} (ambiguous = several doc-type tags on the image(s), "
-                             f"none = no image tag or image).")
+        common.console.print(f"Skipped: {skipped} (none = no doc-type tag on an image, or no image).")
     if apply and log:
         kb.logs_dir.mkdir(parents=True, exist_ok=True)
         (kb.logs_dir / f"tags_backfill_{time.strftime('%Y%m%d_%H%M%S')}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
