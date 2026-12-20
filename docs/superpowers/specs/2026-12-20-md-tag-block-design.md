@@ -25,7 +25,7 @@ A block of `Key: value` lines directly under the `Entry region:` line (or under 
 has no region), with a blank line before and after. Same style as the existing magic lines, no YAML parser.
 
 ```
-Doc type: matrika/krst
+Doc type: birth certificate
 Event: birth 1887-03-04 @ P0456
 People: I0123 (child, target), I0124 (father), I0125 (mother), "Jozef Kollar" (godparent)
 Places: P0456 (event), P0460 (residence)
@@ -58,10 +58,17 @@ Rules:
 
 ### 2. Vocabulary
 
-One file `.genea/vocab.yaml` in the KB: allowed `Doc type` values (hierarchical, `/` separated) and roles.
-Initial doc types: `matrika/krst`, `matrika/sobas`, `matrika/umrti`, `census`, `letter`, `kronika`, `school`,
-`certificate`, `court`, `religious`, `newspaper`, `other`. A search for `matrika` matches all its children.
-Adding a value is a vocabulary edit, never a free-text typo.
+**End goal: the doc type vocabulary is a subset of the image tags.** A `Doc type` is an image keyword verbatim
+(lowercase, spaces allowed: `birth certificate`, `school record`, `letters`), so one search term finds the
+document images and their transcriptions alike. There is no hierarchy; the dated, year and `_system` keywords
+and person-name keywords are not doc types. Identity documents (`travel card`, `resident permit`, `id card`,
+`driving license`, `health insurance card`) are never in the vocabulary.
+
+Extensible by design: the built-in list in `genea.tags` is extended, never replaced, by `<kb>/.genea/vocab.yaml`
+(`doc_types:` and `roles:` lists). `genea tags vocab` lists the vocabulary with image counts, exits 1 when a
+doc type is on no image, and prints image tags that look like categories but are not in the vocabulary yet.
+`genea tags vocab --add <tag>` adds a doc type only when it already is an image tag (so tag images first), and
+refuses excluded identity documents. Roles are not image tags and stay a separate extensible list.
 
 ### 3. Commands (read-only unless stated)
 

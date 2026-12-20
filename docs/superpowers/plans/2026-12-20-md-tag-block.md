@@ -15,7 +15,7 @@
 - Block sits directly under `Entry region:` (else under `Review status:`), blank line before and after.
 - Keys: `Doc type`, `Event`, `People`, `Places`, `Source`, `Family`; `Doc type` is required; unknown key or malformed line is an error.
 - Roles are a closed list: child, father, mother, spouse, groom, bride, godparent, witness, priest, registrar, informant, deceased, sender, recipient, resident, other.
-- Doc types: `matrika/krst|sobas|umrti`, `census`, `letter`, `kronika`, `school`, `certificate`, `court`, `religious`, `newspaper`, `other`.
+- Doc types: `birth certificate|sobas|umrti`, `census`, `letters`, `kronika`, `school`, `certificate`, `court`, `religious`, `newspaper`, `other`.
 - Dates ISO with precision: `1887-03-04`, `1887-03`, `1887`, `~1887`.
 - Quoted name = not linked; extraction and backfill never invent ids.
 - `backfill` is dry-run by default, never touches a file that already has a block, never changes a `Review status:` line.
@@ -44,7 +44,7 @@
   - `load_vocab(meta_dir: Path) -> Vocab` with `Vocab.doc_types: frozenset[str]`, `Vocab.roles: frozenset[str]`
   - `validate(block: TagBlock, vocab: Vocab) -> list[str]` (problem messages)
 
-- [ ] **Step 1: Write failing tests** in `tests/test_tags_parse.py`: `test_parse_spec_example` (the spec's example gives 4 people, first has `target` True and `linked` True, the quoted godparent `linked` False), `test_no_block_returns_none`, `test_crlf_and_bom`, `test_quoted_name_with_comma_and_paren`, `test_unknown_key_raises`, `test_render_roundtrip`, `test_validate_unknown_doc_type_and_role`, `test_parent_doc_type_accepted` (`matrika` alone is not valid, `matrika/krst` is).
+- [ ] **Step 1: Write failing tests** in `tests/test_tags_parse.py`: `test_parse_spec_example` (the spec's example gives 4 people, first has `target` True and `linked` True, the quoted godparent `linked` False), `test_no_block_returns_none`, `test_crlf_and_bom`, `test_quoted_name_with_comma_and_paren`, `test_unknown_key_raises`, `test_render_roundtrip`, `test_validate_unknown_doc_type_and_role`, `test_parent_doc_type_accepted` (`matrika` alone is not valid, `birth certificate` is).
 - [ ] **Step 2: Run** `uv run pytest tests/test_tags_parse.py -q`. Expected: FAIL (module missing).
 - [ ] **Step 3: Implement** `genea/tags.py` per the interfaces. Block starts at the first line starting with `Doc type:` and ends at the first blank line. Split `People` on commas outside quotes and parentheses.
 - [ ] **Step 4: Run tests.** Expected: PASS.
@@ -83,7 +83,7 @@
 
 **Interfaces:**
 - Consumes: `render_block`, `parse_block`.
-- Produces: `derive_block(md_path: Path) -> TagBlock | None` from the file name only (`<YYYY_MM_DD>-<Surname>_<Given>[-<Surname2>_<Given2>]-<book>`): book `rodny_zaznam`/`rodny_krstny_zaznam` → `matrika/krst` (role child), `svadobny_zaznam`/`sobasny_zaznam` → `matrika/sobas` (groom, bride), `umrtny_zaznam` → `matrika/umrti` (deceased); census-tagged files are not derivable (return None). Command `genea tags backfill [PATH] [--apply]`, log `tags_backfill_<time>.log` in the KB logs dir.
+- Produces: `derive_block(md_path: Path) -> TagBlock | None` from the file name only (`<YYYY_MM_DD>-<Surname>_<Given>[-<Surname2>_<Given2>]-<book>`): book `rodny_zaznam`/`rodny_krstny_zaznam` → `birth certificate` (role child), `svadobny_zaznam`/`sobasny_zaznam` → `marriage certificate` (groom, bride), `umrtny_zaznam` → `death certificate` (deceased); census-tagged files are not derivable (return None). Command `genea tags backfill [PATH] [--apply]`, log `tags_backfill_<time>.log` in the KB logs dir.
 
 - [ ] **Step 1: Write failing tests**: `test_derive_birth`, `test_derive_marriage_two_targets`, `test_unknown_book_returns_none`, `test_apply_inserts_block_under_entry_region`, `test_apply_is_idempotent`, `test_existing_block_untouched`, `test_review_status_line_unchanged`, `test_dry_run_writes_nothing`.
 - [ ] **Step 2: Run.** Expected: FAIL.

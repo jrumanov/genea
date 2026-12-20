@@ -68,7 +68,7 @@
 - Test: `tests/test_search_tags.py`
 
 **Interfaces:**
-- Produces: `search_documents(ctx, query, k=8, per_file=1, doc_type: str | None = None, person_id: str | None = None, place: str | None = None) -> SearchResult`. `doc_type` matches the value or any child (`matrika` matches `matrika/krst`); `person_id` uses `parse_person_id`; `place` matches `doc_places.ref_norm`.
+- Produces: `search_documents(ctx, query, k=8, per_file=1, doc_type: str | None = None, person_id: str | None = None, place: str | None = None) -> SearchResult`. `doc_type` matches the value or any child (`matrika` matches `birth certificate`); `person_id` uses `parse_person_id`; `place` matches `doc_places.ref_norm`.
 
 - [ ] **Step 1: Write failing tests**: `test_filter_doc_type_parent_matches_children`, `test_filter_person`, `test_filter_place_normalized`, `test_filters_combine_with_and`, `test_filter_with_no_match_returns_empty_not_error`, `test_no_filters_unchanged`.
 - [ ] **Step 2: Run.** Expected: FAIL.

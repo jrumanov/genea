@@ -114,3 +114,66 @@ def backfill(ctx: typer.Context, path: Path | None = typer.Argument(None, help="
     if apply and log:
         kb.logs_dir.mkdir(parents=True, exist_ok=True)
         (kb.logs_dir / f"tags_backfill_{time.strftime('%Y%m%d_%H%M%S')}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+
+
+def image_keywords(conn: sqlite3.Connection) -> dict[str, int]:
+    """Lowercased image keyword -> number of images, from the index."""
+    import json
+    counts: dict[str, int] = {}
+    for (raw,) in conn.execute("SELECT keywords FROM images"):
+        for word in {k.strip().lower() for k in json.loads(raw)}:
+            counts[word] = counts.get(word, 0) + 1
+    return counts
+
+
+def _candidate(word: str, count: int) -> bool:
+    """Looks like a document category: plain lowercase words, not a decade or year, not a system tag (`_x`)."""
+    return count >= 5 and not word.startswith("_") and not any(c.isdigit() for c in word) \
+        and word.replace(" ", "").isalpha()
+
+
+@tags_app.command("vocab")
+def vocab(ctx: typer.Context, add: str | None = typer.Option(None, "--add", help="Add an image tag as doc type")) -> None:
+    """Show the doc type vocabulary against the image tags; the vocabulary must be a subset of them.
+
+    Exit code 1 when a doc type is on no image. `--add TAG` extends .genea/vocab.yaml, only with an existing image tag."""
+    from genea.tags import DEFAULT_ROLES
+    from genea.tools.excluded import EXCLUDED_TAGS
+
+    kb = common.open_kb(ctx)
+    conn = open_index(kb, common.get_embedder(kb))
+    try:
+        tags = image_keywords(conn)
+    finally:
+        conn.close()
+    if add is not None:
+        word = add.strip().lower()
+        if word in EXCLUDED_TAGS:
+            common.console.print(f"[red]{escape(word)} is an excluded identity document, never a doc type.[/red]")
+            raise typer.Exit(1)
+        if word not in tags:
+            common.console.print(f"[red]{escape(word)} is not an image tag: tag the images first.[/red]")
+            raise typer.Exit(1)
+        path = kb.meta_dir / "vocab.yaml"
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if word not in load_vocab(kb.meta_dir).doc_types:
+            if "doc_types:" in text:
+                text = text.replace("doc_types:", f"doc_types:\n  - {word}", 1)
+            else:
+                text = (text.rstrip("\n") + "\n" if text else "") + f"doc_types:\n  - {word}\n"
+            path.write_text(text, encoding="utf-8")
+        common.console.print(f"Doc type {escape(word)} is in the vocabulary ({tags[word]} images).")
+        raise typer.Exit(0)
+    types = sorted(load_vocab(kb.meta_dir).doc_types)
+    missing = [t for t in types if t not in tags]
+    for t in types:
+        common.console.print(f"{'[red]no image[/red]' if t in missing else f'{tags[t]:>6} images'}  {escape(t)}")
+    candidates = sorted(((w, n) for w, n in tags.items()
+                         if w not in types and w not in EXCLUDED_TAGS and _candidate(w, n)), key=lambda x: -x[1])
+    if candidates:
+        common.console.print("Image tags not in the vocabulary (add with --add): "
+                             + ", ".join(f"{escape(w)} ({n})" for w, n in candidates[:30]))
+    if missing:
+        common.console.print(f"[red]{len(missing)} doc types are on no image: tag images with them or remove them "
+                             f"from vocab.yaml.[/red] Roles ({len(DEFAULT_ROLES)}) are not image tags.")
+    raise typer.Exit(1 if missing else 0)

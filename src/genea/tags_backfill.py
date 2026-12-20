@@ -8,11 +8,11 @@ from pathlib import Path
 from genea.tags import PersonRef, TagBlock, parse_block, render_block
 
 _BOOKS = {  # book -> (doc type, event kind, roles of the targets)
-    "rodny_zaznam": ("matrika/krst", "birth", ("child",)),
-    "rodny_krstny_zaznam": ("matrika/krst", "birth", ("child",)),
-    "svadobny_zaznam": ("matrika/sobas", "marriage", ("groom", "bride")),
-    "sobasny_zaznam": ("matrika/sobas", "marriage", ("groom", "bride")),
-    "umrtny_zaznam": ("matrika/umrti", "death", ("deceased",)),
+    "rodny_zaznam": ("birth certificate", "birth", ("child",)),
+    "rodny_krstny_zaznam": ("birth certificate", "birth", ("child",)),
+    "svadobny_zaznam": ("marriage certificate", "marriage", ("groom", "bride")),
+    "sobasny_zaznam": ("marriage certificate", "marriage", ("groom", "bride")),
+    "umrtny_zaznam": ("death certificate", "death", ("deceased",)),
 }
 _NAME = re.compile(r"^(?P<date>[\d_-]+?)-(?P<rest>.+)-(?P<book>[a-z_]+?)(?:_[a-z]\d?|_back)?$")
 

@@ -35,12 +35,12 @@ def test_unknown_doc_type_exits_1(cli, kb):
 
 
 def test_unknown_person_id_is_error(cli, kb):
-    r = cli("tags", "check", _md(kb, "Doc type: letter\nPeople: I9999 (sender)\n"))
+    r = cli("tags", "check", _md(kb, "Doc type: letters\nPeople: I9999 (sender)\n"))
     assert r.exit_code == 1 and "not in the tree" in r.output
 
 
 def test_known_id_ok(cli, kb):
-    r = cli("tags", "check", _md(kb, f"Doc type: letter\nPeople: {_xref(kb)} (sender)\n"))
+    r = cli("tags", "check", _md(kb, f"Doc type: letters\nPeople: {_xref(kb)} (sender)\n"))
     assert r.exit_code == 0, r.output
 
 
@@ -50,5 +50,33 @@ def test_file_without_block_is_not_an_error(cli, kb):
 
 
 def test_malformed_block_is_error(cli, kb):
-    r = cli("tags", "check", _md(kb, "Doc type: letter\nColour: red\n"))
+    r = cli("tags", "check", _md(kb, "Doc type: letters\nColour: red\n"))
     assert r.exit_code == 1
+
+
+def _set_keywords(kb, keywords_per_image):
+    import json
+    import sqlite3
+    conn = sqlite3.connect(kb.index_path)
+    ids = [r[0] for r in conn.execute("SELECT id FROM images ORDER BY id")]
+    for image_id, words in zip(ids, keywords_per_image):
+        conn.execute("UPDATE images SET keywords = ? WHERE id = ?", (json.dumps(words), image_id))
+    conn.commit()
+    conn.close()
+
+
+def test_vocab_subset_of_image_tags(cli, kb_with_images, monkeypatch):
+    kb = kb_with_images
+    index_kb(kb, FakeEmbedder())
+    monkeypatch.setattr("genea.cli.common.get_embedder", lambda k: FakeEmbedder())
+    _set_keywords(kb, [["census", "birth certificate", "postcard"]])
+    r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab"])
+    assert r.exit_code == 1 and "kronika" in r.output          # in the vocabulary, on no image
+    assert "postcard" in r.output                              # on images, already in the vocabulary
+    r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab", "--add", "diary"])
+    assert r.exit_code == 1 and not (kb.meta_dir / "vocab.yaml").exists()  # not an image tag
+    _set_keywords(kb, [["diary", "diary", "diary", "diary", "diary", "travel card"]])
+    r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab", "--add", "diary"])
+    assert r.exit_code == 0 and "diary" in (kb.meta_dir / "vocab.yaml").read_text(encoding="utf-8")
+    r = runner.invoke(app, ["--kb", str(kb.root), "tags", "vocab", "--add", "travel card"])
+    assert r.exit_code == 1  # excluded identity document

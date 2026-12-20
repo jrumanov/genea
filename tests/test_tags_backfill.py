@@ -6,7 +6,7 @@ BODY = "Matrika, Zilina 1887\n\nReview status: NOT REVIEWED (x)\n\nEntry region:
 
 def test_derive_birth(tmp_path):
     b = derive_block(tmp_path / "1887_03_04-Kollar_Jozef-rodny_zaznam.md")
-    assert b.doc_type == "matrika/krst" and b.events == ["birth 1887-03-04"]
+    assert b.doc_type == "birth certificate" and b.events == ["birth 1887-03-04"]
     assert b.people[0].ref == "Kollar Jozef" and b.people[0].role == "child" and b.people[0].target
     assert not b.people[0].linked
 
@@ -19,7 +19,7 @@ def test_derive_marriage_two_targets(tmp_path):
 
 def test_derive_death_and_missing_date(tmp_path):
     b = derive_block(tmp_path / "1941-Kollar_Jozef-umrtny_zaznam.md")
-    assert b.doc_type == "matrika/umrti" and b.events == ["death 1941"]
+    assert b.doc_type == "death certificate" and b.events == ["death 1941"]
 
 
 def test_unknown_book_returns_none(tmp_path):
@@ -33,7 +33,7 @@ def test_apply_inserts_under_entry_region_and_is_idempotent(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert text.index("Entry region:") < text.index("Doc type:") < text.index("Text")
     assert "Review status: NOT REVIEWED (x)" in text
-    assert parse_block(text).doc_type == "matrika/krst"
+    assert parse_block(text).doc_type == "birth certificate"
     assert apply_block(path) is False and path.read_text(encoding="utf-8") == text
 
 

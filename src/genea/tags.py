@@ -7,9 +7,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 KEYS = ("Doc type", "Event", "People", "Places", "Source", "Family")
+# Every doc type is an image tag (keyword) verbatim, so the vocabulary stays a subset of the image tags; the
+# user extends it in <kb>/.genea/vocab.yaml or with `genea tags vocab --add`. Identity documents never belong here.
 DEFAULT_DOC_TYPES = frozenset({
-    "matrika/krst", "matrika/sobas", "matrika/umrti", "census", "letter", "kronika", "school",
-    "certificate", "court", "religious", "newspaper", "other"})
+    "birth certificate", "marriage certificate", "death certificate", "census", "letters", "school record",
+    "postcard", "newspaper", "military record", "land ownership", "curriculum vitae", "name change", "adoption",
+    "divorce", "court hearing", "taxes", "requests", "nobility", "restitutions", "foster care", "work related",
+    "kronika", "other"})
 DEFAULT_ROLES = frozenset({
     "child", "father", "mother", "spouse", "groom", "bride", "godparent", "witness", "priest", "registrar",
     "informant", "deceased", "sender", "recipient", "resident", "other"})
@@ -51,7 +55,7 @@ class Vocab:
 
 
 def load_vocab(meta_dir: Path) -> Vocab:
-    """Read <meta_dir>/vocab.yaml (two lists, `doc_types:` and `roles:`); built-in defaults when missing."""
+    """Built-in defaults plus the lists `doc_types:` and `roles:` of <meta_dir>/vocab.yaml (extends, never replaces)."""
     path = Path(meta_dir) / "vocab.yaml"
     if not path.is_file():
         return Vocab.default()
@@ -65,8 +69,7 @@ def load_vocab(meta_dir: Path) -> Vocab:
             current = line[:-1].strip()
         elif current in sections and line.strip().startswith("-"):
             sections[current].add(line.strip()[1:].strip())
-    return Vocab(frozenset(sections["doc_types"]) or DEFAULT_DOC_TYPES,
-                 frozenset(sections["roles"]) or DEFAULT_ROLES)
+    return Vocab(DEFAULT_DOC_TYPES | frozenset(sections["doc_types"]), DEFAULT_ROLES | frozenset(sections["roles"]))
 
 
 def _split_top(value: str) -> list[str]:

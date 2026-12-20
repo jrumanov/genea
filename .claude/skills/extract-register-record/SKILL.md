@@ -122,15 +122,17 @@ Directly under the `Entry region:` line (blank line before and after) add a mach
 searched by person, place and type. Format and rules: `docs/superpowers/specs/2026-12-20-md-tag-block-design.md`.
 
 ```
-Doc type: matrika/krst  (or matrika/sobas, matrika/umrti)
+Doc type: birth certificate  (or marriage certificate, death certificate)
 Event: <kind> <ISO date> [@ <place id>]
 People: "<Name as written>" (<role>[, target]), ...
 Places: "<Place as written>" (<role>)
 Source: <archive / fond / book, page, entry>
 ```
 
-- `Doc type` is required and must be one of: matrika/krst, matrika/sobas, matrika/umrti, census, letter,
-  kronika, school, certificate, court, religious, newspaper, other.
+- `Doc type` is required and must be an image tag from the vocabulary (`genea tags vocab` lists them; the
+  built-ins are birth/marriage/death certificate, census, letters, school record, postcard, newspaper, military record,
+  land ownership, curriculum vitae, name change, adoption, divorce, court hearing, taxes, requests, nobility,
+  restitutions, foster care, work related, kronika, other). Never a type that is no image tag, never an identity document.
 - Roles: child, father, mother, spouse, groom, bride, godparent, witness, priest, registrar, informant,
   deceased, sender, recipient, resident, other. Exactly one role per person.
 - Write persons and places as quoted names. NEVER invent a tree id (`I0123`): linking to the tree is a
