@@ -202,7 +202,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
             before = _exports(ctx, client)
         except GrampsError as exc:
             raise ToolError(f"Nothing was written to Gramps Web: the export failed: {exc}") from exc
-        resolver, log = Resolver(client), WriteLog(store.analysis_dir(ctx.kb, analysis.name) / "writes.jsonl")
+        resolver, log = Resolver(client, ctx.kb.settings.gramps_document_source), WriteLog(store.analysis_dir(ctx.kb, analysis.name) / "writes.jsonl")
         new_people = {p.id: h for p in analysis.proposals if (h := _created_person(p))}
         try:
             _write_all(ctx, analysis, plan, client, resolver, log, new_people, written, stale, failed)

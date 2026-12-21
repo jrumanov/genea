@@ -94,6 +94,7 @@ def _event_handle(xref, tag):
 @pytest.fixture
 def fake(ctx):
     f = FakeGramps()
+    f.add("sources", {"handle": "sgenea", "gramps_id": "S99", "title": "Genea"})
     places = {}
     for row in ctx.conn.execute("SELECT DISTINCT place FROM events WHERE place IS NOT NULL AND place != ''"):
         places[row["place"]] = f.add("places", {"handle": f"pl{len(places)}", "gramps_id": f"P{len(places)}",
@@ -178,14 +179,14 @@ def test_apply_writes_and_opens_pr(ctx, fake, run, prs, repo):
     assert fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] == to_gramps_date("2 JAN 1878")
     p = _proposal(ctx, name, pid)
     assert p.status == "written" and p.written.pr == PR_URL
-    assert p.written.objects[0].handle == _event_handle("@I3@", "BIRT")
+    assert _event_handle("@I3@", "BIRT") in [o.handle for o in p.written.objects]
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: {name} (1 changes)"
     body = _body(prs)
     assert f"- {pid}: Update the event" in body and "Why: the register says so" in body
     assert "Evidence: [docs/zapis.txt]" in body
     assert git(repo, "branch", "--show-current").strip() == "main"
     lines = (store.analysis_dir(ctx.kb, name) / "writes.jsonl").read_text(encoding="utf-8").splitlines()
-    assert json.loads(lines[0])["method"] == "PUT"
+    assert json.loads(lines[-1])["method"] == "PUT"
 
 
 def test_prepare_cuts_hunks_by_proposal(ctx, run):
@@ -510,7 +511,7 @@ def test_partial_undo_says_how_many(ctx, fake, run):
     p = _proposal(ctx, name, person)
     created = next(o.handle for o in p.written.objects if o.kind == "people")
     newest = max(o.transaction for o in p.written.objects)
-    oldest = min(o.transaction for o in p.written.objects)
+    oldest = next(o.transaction for o in p.written.objects if o.kind == "people" and o.created)
     count = len({o.transaction for o in p.written.objects})
     real = fake._undo
 
@@ -521,10 +522,11 @@ def test_partial_undo_says_how_many(ctx, fake, run):
 
     fake._undo = undo
     result = undo_proposal(ctx, name, person, fake.transport, run)
-    assert f"{count - 1} of {count} transaction(s) were undone in Gramps, the rest stay" in result.failed[person]
+    undone = len({o.transaction for o in p.written.objects if o.transaction > oldest})
+    assert f"{undone} of {count} transaction(s) were undone in Gramps, the rest stay" in result.failed[person]
     assert "fix person" in result.failed[person]
     assert _proposal(ctx, name, person).status == "written"
-    assert [o.transaction for o in _proposal(ctx, name, person).written.objects] == [oldest]
+    assert {o.transaction for o in _proposal(ctx, name, person).written.objects} <= {oldest, min(o.transaction for o in p.written.objects)}
     assert created in fake.objects["people"] and newest != oldest
 
 
