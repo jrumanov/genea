@@ -26,6 +26,7 @@ from genea.gramps.resolve import Resolver, Stale
 from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, default_runner, open_pr, keep_main_head,
                                    matches_main, repo_of)
 from genea.gramps.write import SINGULAR, WriteLog, write_proposal
+from genea.links import CitationLinks
 from genea.tools.base import ToolContext, ToolError
 
 _GRAMPS_ID = re.compile(r"^[PS]\d+$")  # a place or source named by Gramps id, which the index does not hold
@@ -138,9 +139,10 @@ def _body(analysis: Analysis, written: list[Proposal], stale: dict[str, str], fa
 def _write_all(ctx: ToolContext, analysis: Analysis, plan: Plan, client: GrampsClient, resolver: Resolver,
                log: WriteLog, new_people: dict[str, str], written: list[Proposal], stale: dict[str, str],
                failed: dict[str, str]) -> None:
+    links = CitationLinks(ctx.kb.settings, ctx.kb.root)
     for p in sorted(plan.proposals, key=lambda p: p.operation != "add_person"):  # new people first
         try:
-            record = write_proposal(client, resolver.resolve(p, new_people), log)
+            record = write_proposal(client, resolver.resolve(p, new_people), log, links)
         except Stale as exc:
             p.status, p.stale_reason, p.error = "stale", str(exc), None
             stale[p.id] = p.stale_reason

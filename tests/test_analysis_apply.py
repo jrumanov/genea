@@ -378,10 +378,10 @@ def test_saved_after_each_proposal(ctx, fake, run, monkeypatch):
 
     real = write_proposal
 
-    def crashing(client, target, log):
+    def crashing(client, target, log, links=None):
         if target.proposal.id == p2:
             raise RuntimeError("crash")
-        return real(client, target, log)
+        return real(client, target, log, links)
 
     monkeypatch.setattr("genea.analysis.apply.write_proposal", crashing)
     with pytest.raises(ToolError, match=f"after {p1} were written.*genea snapshot {GED}"):
@@ -512,7 +512,7 @@ def test_crash_before_anything_written_is_raised_as_is(ctx, fake, run, monkeypat
             raise RuntimeError("crash")
         return fake._handle(request)
 
-    def crashing(client, target, log):
+    def crashing(client, target, log, links=None):
         raise RuntimeError("crash")
 
     monkeypatch.setattr("genea.analysis.apply.write_proposal", crashing)

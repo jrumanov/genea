@@ -23,6 +23,11 @@ class Settings:
     gramps_web_url: str = ""  # base URL of the Gramps Web server, e.g. https://gw.example.net
     gramps_web_urls: tuple[str, ...] = ()  # several base URLs, tried in order (LAN first, VPN last); replaces gramps_web_url
     gramps_web_trees: dict[str, str] = field(default_factory=dict)  # KB-relative GEDCOM path -> Gramps Web tree id
+    immich_url: str = ""  # Immich base URL used for asset lookups at write-back, e.g. http://pi.local:2283
+    immich_url_remote: str = ""  # stable (tailnet) Immich base URL written into citations; empty: no image links
+    immich_key_file: str = ""  # file with an Immich API key that has asset.read
+    immich_path_prefix: str = "/mnt/photos"  # where Immich sees the KB root
+    perlite_url_remote: str = ""  # stable (tailnet) Perlite base URL for the .md transcripts; empty: no md links
     gramps_document_source: str = "Genea"  # title of the Gramps source that holds write-back citations
     gramps_web_xml_snapshot: bool = True  # save a Gramps XML export after each write-back
     exclude: tuple[str, ...] = ()
