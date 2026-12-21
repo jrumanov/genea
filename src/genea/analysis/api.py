@@ -7,13 +7,13 @@ import math
 from typing import Any
 
 from genea.analysis import store
+from genea.analysis.bundle import DECISIONS, write_review
 from genea.analysis.detectors import detect
 from genea.analysis.gedwrite import CONC_LIMIT
 from genea.analysis.iteration import build
 from genea.analysis.models import (PAGE_SIZE, SEVERITIES, Analysis, AnalysisList, AnalysisNote, AnalysisPage,
                                    AnalysisSummary, AnalysisUpdate, BuildResult, Conflict, FindingView, Proposal,
                                    parse_cite)
-from genea.analysis.bundle import DECISIONS, write_review
 from genea.analysis.report import STATE_WARNINGS, render_report
 from genea.analysis.scope import resolve_scope
 from genea.analysis.sourcenote import NOTE_KINDS
@@ -291,6 +291,8 @@ def _proposal(analysis: Analysis, name: str, proposal_id: str) -> Proposal:
 def decide(ctx: ToolContext, name: str, proposal_id: str, decision: str) -> AnalysisUpdate:
     analysis = store.load(ctx.kb, name)
     proposal = _proposal(analysis, name, proposal_id)
+    if proposal.status != "active":
+        raise ToolError(f"{proposal_id} is {proposal.status}; only an active proposal can be decided.")
     if proposal.conflict is None:
         raise ToolError(f"{proposal_id} has no conflict to decide.")
     if decision not in DECISIONS:

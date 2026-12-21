@@ -111,3 +111,13 @@ def test_withdraw_refreshes_review_file(actx, analysis):
     api.withdraw(actx, analysis.name, "p-3")
     text = (store.analysis_dir(actx.kb, analysis.name) / "review.md").read_text(encoding="utf-8")
     assert "### p-3:" not in text and "### p-1:" in text
+
+
+@pytest.mark.parametrize("status", ["withdrawn", "written"])
+def test_decide_refuses_inactive_proposal(actx, analysis, status):
+    saved = store.load(actx.kb, analysis.name)
+    saved.proposals[3].status = status
+    store.save(actx.kb, saved)
+    with pytest.raises(ToolError, match=status):
+        api.decide(actx, analysis.name, "p-4", "keep")
+    assert store.load(actx.kb, analysis.name).proposals[3].conflict.decision == "undecided"
