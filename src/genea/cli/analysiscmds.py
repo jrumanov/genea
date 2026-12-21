@@ -10,6 +10,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from genea.analysis import api
+from genea.analysis.bundle import write_review
 from genea.analysis.models import AnalysisPage
 from genea.cli import common
 from genea.cli.app import analysis_app, app
@@ -108,6 +109,30 @@ def propose(
 def withdraw(ctx: typer.Context, name: str, proposal_id: str) -> None:
     """Withdraw a proposal; later iterations leave it out."""
     common.console.print(escape(_with_tools(ctx, api.withdraw, name, proposal_id).message))
+
+
+@analysis_app.command()
+def review(ctx: typer.Context, name: str) -> None:
+    """Write review.md with what apply would write, and print it. Nothing is written to git or Gramps Web."""
+
+    def run(tools):
+        return write_review(tools, name).read_text(encoding="utf-8")
+
+    common.console.print(escape(_with_tools(ctx, run)), highlight=False)
+
+
+@analysis_app.command()
+def decide(ctx: typer.Context, name: str, proposal_id: str,
+           decision: str = typer.Argument(..., help="keep, replace or both")) -> None:
+    """Decide a conflict: keep the tree's value, replace it with the new one, or keep both."""
+    common.console.print(escape(_with_tools(ctx, api.decide, name, proposal_id, decision).message))
+
+
+@analysis_app.command()
+def kind(ctx: typer.Context, name: str, proposal_id: str,
+         note_kind: str = typer.Argument(..., help="todo or note")) -> None:
+    """Set whether a proposed note is written as a TODO or as a plain note."""
+    common.console.print(escape(_with_tools(ctx, api.set_note_kind, name, proposal_id, note_kind).message))
 
 
 @analysis_app.command()

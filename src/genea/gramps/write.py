@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from genea.analysis.models import WriteRecord, WrittenObject
-from genea.analysis.sourcenote import event_description, superseded, with_source
+from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.gramps.client import Conflict, GrampsClient, GrampsError
 from genea.gramps.resolve import TAG_TO_GRAMPS, Target
 
@@ -193,11 +193,28 @@ def _update_event(w: _Writer, t: Target) -> None:
         event["place"] = t.place_handle
     if pl.get("description") is not None:
         event["description"] = pl["description"]
-    w.update("events", event, etag)
+    w.update("events", _cite(w, t, event), etag)
 
 
 def _note(w: _Writer, text: str) -> str:
     return w.create("notes", {"_class": "Note", "text": {"_class": "StyledText", "string": text}})
+
+
+def _cite(w: _Writer, t: Target, obj: dict) -> dict:
+    """obj with one Genea citation per proposal source, skipping a source/page pair it already has."""
+    have = set()
+    for h in obj.get("citation_list") or []:
+        c, _ = w.client.get("citations", h)
+        have.add((c.get("source_handle"), c.get("page") or ""))
+    handles = list(obj.get("citation_list") or [])
+    for ref in t.proposal.sources:
+        page = citation_page(ref)
+        if (t.document_source, page) in have:
+            continue
+        have.add((t.document_source, page))
+        handles.append(w.create("citations", {"_class": "Citation", "source_handle": t.document_source,
+                                              "page": page}))
+    return {**obj, "citation_list": handles} if handles else obj
 
 
 def _owner(t: Target) -> tuple[str, dict, str]:
@@ -210,7 +227,7 @@ def _mark_replaced(w: _Writer, t: Target) -> None:
         return
     _, event, etag = t.old_event
     p = t.proposal
-    note = _note(w, superseded(p.operation, p.payload, p.id, p.sources))
+    note = _note(w, note_text(superseded_text(p.operation, p.payload)))
     w.update("events", {**event, "note_list": [*(event.get("note_list") or []), note]}, etag)
 
 
@@ -218,12 +235,12 @@ def _add_event(w: _Writer, t: Target) -> None:
     kind, owner, etag = _owner(t)
     pl = t.proposal.payload
     type_name = TAG_TO_GRAMPS[pl["type"]]
-    notes = [_note(w, with_source(pl["note"], t.proposal.sources))] if pl.get("note") else None
+    notes = [_note(w, note_text(pl["note"]))] if pl.get("note") else None
     place = t.place_handle
     if t.new_place:
         place = w.create("places", {"_class": "Place", "title": t.new_place,
                                     "name": {"_class": "PlaceName", "value": t.new_place}})
-    handle = w.create("events", _event(type_name, t.gramps_date, place, event_description(pl), notes))
+    handle = w.create("events", _cite(w, t, _event(type_name, t.gramps_date, place, event_description(pl), notes)))
     w.update(kind, _add_event_ref(owner, handle, type_name, "Family" if kind == "families" else "Primary"), etag)
     _mark_replaced(w, t)
 
@@ -233,7 +250,7 @@ def _add_person(w: _Writer, t: Target) -> None:
     person = {"_class": "Person", "gender": GENDERS.get(pl.get("sex") or "U", 2), "primary_name": {
         "_class": "Name", "first_name": pl["given"],
         "surname_list": [{"_class": "Surname", "surname": pl["surname"]}]}}
-    handle = w.create("people", person)
+    handle = w.create("people", _cite(w, t, person))
     if not (t.gramps_date or t.place_handle):
         return
     event = w.create("events", _event("Birth", t.gramps_date, t.place_handle))
@@ -243,8 +260,8 @@ def _add_person(w: _Writer, t: Target) -> None:
 
 def _add_note(w: _Writer, t: Target) -> None:
     kind, owner, etag = _owner(t)
-    note = _note(w, with_source(t.proposal.payload["text"], t.proposal.sources))
-    w.update(kind, {**owner, "note_list": [*(owner.get("note_list") or []), note]}, etag)
+    note = _note(w, note_text(t.proposal.payload["text"], t.proposal.payload.get("kind")))
+    w.update(kind, _cite(w, t, {**owner, "note_list": [*(owner.get("note_list") or []), note]}), etag)
     _mark_replaced(w, t)
 
 
@@ -258,8 +275,8 @@ def _add_source_citation(w: _Writer, t: Target) -> None:
 def _link_child(w: _Writer, t: Target) -> None:
     _, family, etag = t.reads["family"]
     child_handle = t.child_handle
-    w.update("families", {**family, "child_ref_list": [*(family.get("child_ref_list") or []),
-                                                       {"_class": "ChildRef", "ref": child_handle}]}, etag)
+    w.update("families", _cite(w, t, {**family, "child_ref_list": [*(family.get("child_ref_list") or []),
+                                                                  {"_class": "ChildRef", "ref": child_handle}]}), etag)
     # The fake server does not maintain parent_family_list, so the second PUT below runs there; whether the
     # live Gramps Web server does it on the family PUT is checked in Task 9.
     child, child_etag = w.client.get("people", child_handle)

@@ -186,9 +186,10 @@ def build_server(source: ToolContext | IndexGate) -> MCPServer:
                       finding_id: str | None = None, conflict_line: int | None = None) -> str:
         """Record a proposed correction in an analysis, for the user to review; the tree is not changed.
         payload: add_event {person_id or family_id (exactly one), type, date?, place?, note?, description?}
-        (family events: MARR, DIV, ENGA, MARB, MARS; note is text that gets its source line);
+        (family events: MARR, DIV, ENGA, MARB, MARS; note is text that gets a Genea citation for the document and the genea footer);
         update_event {person_id, line, date?, place?} (line from get_person);
-        add_note {person_id or family_id, text} (its source is added at the end of the text); add_source_citation {person_id, source, page?,
+        add_note {person_id or family_id, text, kind?} (kind 'todo' only when unsure or ambiguous, else 'note'; written text is Slovak and
+        genea adds a Genea citation for the document, so write no 'Source:' line); add_source_citation {person_id, source, page?,
         event_type?}; link_child {family_id, child_id} (child_id may be 'proposal:<id>' of an add_person
         proposal); add_person {given, surname, sex?, birth_date?, birth_place?}. sources are citations copied
         from tool results, like '[docs/matrika.pdf p.3]'. conflict_line (add_event, add_note): the line of the tree's

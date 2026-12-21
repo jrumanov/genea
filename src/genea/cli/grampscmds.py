@@ -7,9 +7,7 @@ from typing import NoReturn
 import typer
 from rich.markup import escape
 
-from genea.analysis import store
-from genea.analysis.apply import (ApplyResult, Plan, apply_analysis, open_review_pr, prepare, read_review,
-                                  snapshot_only, undo_proposal)
+from genea.analysis.apply import ApplyResult, Plan, apply_analysis, prepare, snapshot_only, undo_proposal
 from genea.changes.export import describe_operation
 from genea.cli import common
 from genea.cli.app import analysis_app, app, gramps_app
@@ -98,9 +96,6 @@ def _print_plan(plan: Plan) -> None:
     for p in plan.proposals:
         console.print(f"[bold]{p.id}[/bold]  {escape(describe_operation(p.operation, p.payload))}")
         console.print(f"  Evidence: {escape(', '.join(s.cite() for s in p.sources) or 'no sources')}")
-        hunk = plan.diff_hunks.get(p.id)
-        if hunk:
-            console.print(escape(hunk), highlight=False)
 
 
 def _print_result(result: ApplyResult) -> None:
@@ -119,9 +114,7 @@ def apply(ctx: typer.Context, name: str,
           proposal: list[str] | None = typer.Option(None, "--proposal", help="Only this proposal; repeatable"),
           dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written and stop"),
           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Write the active proposals of the last build to Gramps Web and open a snapshot PR."""
-    if _with_tools(ctx, lambda tools: store.load(tools.kb, name).review is not None):
-        _with_tools(ctx, lambda tools: read_review(tools, name, RUNNER))  # the user's edits in the review PR
+    """Write the active proposals to Gramps Web, re-export it and open one PR with the real export."""
     plan = _with_tools(ctx, lambda tools: prepare(tools, name, proposal or None, RUNNER))
     _print_plan(plan)
     if dry_run:
@@ -138,17 +131,9 @@ def apply(ctx: typer.Context, name: str,
 
 
 @analysis_app.command()
-def review(ctx: typer.Context, name: str) -> None:
-    """Open a PR in the tree repo with the proposals to review; apply then reads the PR's final state."""
-    url = _with_tools(ctx, lambda tools: open_review_pr(tools, name, RUNNER))
-    common.console.print(f"Review PR: {escape(url)}")
-    common.console.print(f"Edit it, then run: genea analysis apply {name}")
-
-
-@analysis_app.command()
 def undo(ctx: typer.Context, name: str, proposal_id: str,
          yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Undo a written proposal in Gramps Web (its transactions) and open a snapshot PR."""
+    """Undo a written proposal in Gramps Web (its transactions), re-export it and open one PR with the real export."""
     if not yes and not typer.confirm(f"Undo {proposal_id} of {name} in Gramps Web?"):
         common.console.print("Nothing was undone.")
         raise typer.Exit(1)

@@ -7,6 +7,7 @@ import math
 from typing import Any
 
 from genea.analysis import store
+from genea.analysis.bundle import DECISIONS, write_review
 from genea.analysis.detectors import detect
 from genea.analysis.gedwrite import CONC_LIMIT
 from genea.analysis.iteration import build
@@ -15,6 +16,7 @@ from genea.analysis.models import (PAGE_SIZE, SEVERITIES, Analysis, AnalysisList
                                    parse_cite)
 from genea.analysis.report import STATE_WARNINGS, render_report
 from genea.analysis.scope import resolve_scope
+from genea.analysis.sourcenote import NOTE_KINDS
 from genea.changes.store import ChangeError, validate_change
 from genea.dna.store import citation_exists
 from genea.index.progress import index_state
@@ -249,6 +251,8 @@ def propose(ctx: ToolContext, name: str, operation: str, payload: dict[str, Any]
     except ChangeError as exc:
         raise ToolError(str(exc)) from exc
     _check_ids(ctx, analysis, operation, payload)
+    if operation == "add_note" and payload.get("kind") is not None and payload["kind"] not in NOTE_KINDS:
+        raise ToolError(f"kind must be {' or '.join(NOTE_KINDS)}, not {payload['kind']!r}.")
     anchor = _anchor(ctx, payload) if operation == "update_event" else None
     conflict = None
     if conflict_line is not None:
@@ -271,6 +275,49 @@ def propose(ctx: ToolContext, name: str, operation: str, payload: dict[str, Any]
                                   "with all active proposals applied.")
 
 
+def _refresh_review(ctx: ToolContext, name: str) -> None:
+    """Rewrite review.md after a change, if the user already has one."""
+    if (store.analysis_dir(ctx.kb, name) / "review.md").exists():
+        write_review(ctx, name)
+
+
+def _proposal(analysis: Analysis, name: str, proposal_id: str) -> Proposal:
+    proposal = next((p for p in analysis.proposals if p.id == proposal_id), None)
+    if proposal is None:
+        raise ToolError(f"No proposal {proposal_id} in {name}.")
+    return proposal
+
+
+def decide(ctx: ToolContext, name: str, proposal_id: str, decision: str) -> AnalysisUpdate:
+    analysis = store.load(ctx.kb, name)
+    proposal = _proposal(analysis, name, proposal_id)
+    if proposal.status != "active":
+        raise ToolError(f"{proposal_id} is {proposal.status}; only an active proposal can be decided.")
+    if proposal.conflict is None:
+        raise ToolError(f"{proposal_id} has no conflict to decide.")
+    if decision not in DECISIONS:
+        raise ToolError(f"The decision must be {', '.join(DECISIONS[:-1])} or {DECISIONS[-1]}.")
+    proposal.conflict.decision = decision  # type: ignore[assignment]
+    _save(ctx, analysis)
+    _refresh_review(ctx, name)
+    return AnalysisUpdate(name=name, proposal_id=proposal_id, status=proposal.status,
+                          message=f"{proposal_id}: decision {decision}.")
+
+
+def set_note_kind(ctx: ToolContext, name: str, proposal_id: str, kind: str) -> AnalysisUpdate:
+    analysis = store.load(ctx.kb, name)
+    proposal = _proposal(analysis, name, proposal_id)
+    if proposal.operation != "add_note" or proposal.status != "active":
+        raise ToolError(f"{proposal_id} is not an active add_note proposal; only those have a kind.")
+    if kind not in NOTE_KINDS:
+        raise ToolError(f"The kind must be {', '.join(NOTE_KINDS[:-1])} or {NOTE_KINDS[-1]}.")
+    proposal.payload["kind"] = kind
+    _save(ctx, analysis)
+    _refresh_review(ctx, name)
+    return AnalysisUpdate(name=name, proposal_id=proposal_id, status=proposal.status,
+                          message=f"{proposal_id}: kind {kind}.")
+
+
 def withdraw(ctx: ToolContext, name: str, proposal_id: str) -> AnalysisUpdate:
     analysis = store.load(ctx.kb, name)
     proposal = next((p for p in analysis.proposals if p.id == proposal_id), None)
@@ -285,6 +332,7 @@ def withdraw(ctx: ToolContext, name: str, proposal_id: str) -> AnalysisUpdate:
         raise ToolError(f"{', '.join(users)} link(s) this new person; withdraw {users[0]} first.")
     proposal.status = "withdrawn"
     _save(ctx, analysis)
+    _refresh_review(ctx, name)
     return AnalysisUpdate(name=name, proposal_id=proposal_id, status="withdrawn",
                           message=f"Withdrew {proposal_id}.")
 

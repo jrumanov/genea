@@ -95,3 +95,10 @@ def test_gramps_web_urls_is_a_tuple(tmp_path, monkeypatch):
     monkeypatch.setenv("GENEA_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text('gramps_web_urls = ["http://a.local:1", "https://b.net"]\n', encoding="utf-8")
     assert load_settings(None).gramps_web_urls == ("http://a.local:1", "https://b.net")
+
+
+def test_document_source_default_and_override(isolated_home, tmp_path):
+    assert load_settings(None).gramps_document_source == "Genea"
+    (tmp_path / ".genea").mkdir()
+    (tmp_path / ".genea" / "config.toml").write_text('gramps_document_source = "Moje"\n', encoding="utf-8")
+    assert load_settings(tmp_path).gramps_document_source == "Moje"

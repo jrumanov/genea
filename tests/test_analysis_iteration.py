@@ -335,7 +335,7 @@ def test_iteration_resi_description(actx, analysis_kb):
                                           "address": "Hlavná 5, Nitra"}, CITE, "why")
     result = api.build_iteration(actx, name)
     text = (analysis_kb.root / result.iteration).read_text(encoding="utf-8")
-    assert "1 RESI Address: Hlavná 5, Nitra\n2 DATE 1900" in text
+    assert "1 RESI Adresa: Hlavná 5, Nitra\n2 DATE 1900" in text
 
 
 def _decide(kb, name, pid, decision):

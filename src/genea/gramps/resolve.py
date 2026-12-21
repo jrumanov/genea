@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from genea.analysis.models import Proposal
-from genea.analysis.sourcenote import event_description, same_note, with_source
+from genea.analysis.sourcenote import event_description, note_text, same_note
 from genea.gramps.client import GrampsClient
 from genea.gramps.dates import same_date, to_gramps_date
 from genea.ingest.gedcom.dates import MONTHS
@@ -43,6 +43,7 @@ class Target:
     gramps_date: dict | None = None
     old_event: tuple[str, dict, str] | None = None  # conflict decided "replace": the event to mark, as (kind, obj, etag)
     child_handle: str | None = None  # link_child: the child has no ETag in reads, the writer reads it fresh
+    document_source: str | None = None  # handle of the Genea source the citations point to
 
 
 def gramps_id(tree_id: str) -> str:
@@ -100,8 +101,9 @@ def _profile_date_matches(value, raw: str | None) -> bool:
 
 
 class Resolver:
-    def __init__(self, client: GrampsClient):
+    def __init__(self, client: GrampsClient, document_source: str = "Genea"):
         self.client = client
+        self.document_source = document_source
         self._places: list[dict] | None = None
         self._sources: list[dict] | None = None
 
@@ -154,6 +156,9 @@ class Resolver:
             raise ValueError(f"source {value!r} not in Gramps; add it there or give its Gramps id")
         return hits[0]["handle"]
 
+    def document_source_handle(self) -> str:
+        return self.source_handle(self.document_source)
+
     def _read(self, kind: str, tree_id: str) -> tuple[dict, str]:
         found = self.client.find_by_gramps_id(kind, gramps_id(tree_id))
         if found is None:
@@ -196,6 +201,8 @@ class Resolver:
             target.place_handle = self.place_handle(place, creatable=p.operation == "add_event")
             if target.place_handle is None:
                 target.new_place = place
+        if p.operation in ("add_event", "update_event", "add_person", "add_note", "link_child"):
+            target.document_source = self.document_source_handle()
         getattr(self, f"_{p.operation}")(p, target, new_people)
         if p.conflict is not None and p.conflict.decision == "replace":
             owner = (target.reads.get("person") or target.reads["family"])[1]
@@ -235,7 +242,7 @@ class Resolver:
     def _add_event(self, p: Proposal, target: Target, new_people: dict[str, str]) -> None:
         key, kind, owner, etag = self._owner(p.payload)
         tag = p.payload["type"]
-        note = with_source(p.payload["note"], p.sources) if p.payload.get("note") else None
+        note = p.payload.get("note") or None
         description = event_description(p.payload)
         for event, _ in self._events(owner, _gramps_type(tag)):
             if same_date(event.get("date"), p.payload.get("date")) and (
@@ -248,7 +255,7 @@ class Resolver:
 
     def _add_note(self, p: Proposal, target: Target, new_people: dict[str, str]) -> None:
         key, kind, owner, etag = self._owner(p.payload)
-        if self._has_note(owner, with_source(p.payload["text"], p.sources)):
+        if self._has_note(owner, note_text(p.payload["text"], p.payload.get("kind"))):
             raise Stale(f"already in Gramps: a note on {p.payload.get('person_id') or p.payload['family_id']} "
                         "with this text")
         target.reads[key] = (kind, owner, etag)

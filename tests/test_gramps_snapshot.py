@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from genea.gramps import snapshot
-from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree, same_tree_any_eol, same_xml
+from genea.gramps.snapshot import Exports, SnapshotError, check_repo, open_pr, repo_of, same_tree, same_tree_any_eol, same_xml, keep_main_head, matches_main
 
 PR_URL = "https://github.com/x/y/pull/7"
 TODAY = "2026-11-05"
@@ -65,44 +65,97 @@ def run(calls):
     return runner
 
 
-def go(repo, run, before, after):
+def go(repo, run, after):
     return open_pr(
-        repo, Path("latest.ged"), "a-person-I1", before, after, "body", "genea: a-person-I1 (1 changes)", run
+        repo, Path("latest.ged"), "a-person-I1", after, "body", "genea: a-person-I1 (1 changes)", run
     )
 
 
-def test_two_commits_when_user_edits_unexported(repo, run):
-    go(repo, run, Exports(ged("one", "Edited"), None), Exports(ged("one", "After"), None))
-    assert git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines() == [
-        "genea: a-person-I1 (1 changes)",
-        f"Snapshot {TODAY} before genea",
-    ]
+def test_open_pr_makes_one_commit(repo, run):
+    go(repo, run, Exports(ged("two", "After"), None))
+    assert git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines() == ["genea: a-person-I1 (1 changes)"]
 
 
-def test_before_skipped_when_only_header_differs(repo, run):
-    go(repo, run, Exports(ged("two"), None), Exports(ged("two", "After"), None))
+def test_open_pr_body_has_no_before_line(repo, run, calls):
+    go(repo, run, Exports(ged("one", "A"), None))
+    assert calls[0][-1] == "body"
+    assert "before" not in calls[0][-1]
+
+
+def test_keep_main_head_replaces_head():
+    main = b"0 HEAD\n1 SOUR main\n1 DATE 1 JAN 2026\n0 @I1@ INDI\n1 NAME Old\n0 TRLR\n"
+    new = b"0 HEAD\n1 SOUR new\n0 @I1@ INDI\n1 NAME New\n0 TRLR\n"
+    assert keep_main_head(main, new) == b"0 HEAD\n1 SOUR main\n1 DATE 1 JAN 2026\n0 @I1@ INDI\n1 NAME New\n0 TRLR\n"
+
+
+def test_keep_main_head_crlf_main_lf_export():
+    main = b"0 HEAD\r\n1 SOUR main\r\n0 @I1@ INDI\r\n0 TRLR\r\n"
+    new = b"0 HEAD\n1 SOUR new\n0 @I1@ INDI\n1 NAME New\n0 TRLR\n"
+    out = keep_main_head(main, new)
+    assert out == b"0 HEAD\n1 SOUR main\n0 @I1@ INDI\n1 NAME New\n0 TRLR\n"
+    assert b"\r" not in out
+
+
+def test_keep_main_head_without_head_in_main():
+    main = b"0 @I1@ INDI\n0 TRLR\n"
+    new = b"0 HEAD\n1 SOUR new\n0 @I1@ INDI\n0 TRLR\n"
+    assert keep_main_head(main, new) == new
+
+
+def test_committed_head_equals_main_head(repo, run):
+    head = b"0 HEAD\r\n1 SOUR main\r\n1 DATE 1 JAN 2026\r\n2 TIME 10:00:00\r\n1 FILE main.ged\r\n"
+    main = head + b"0 @I1@ INDI\r\n1 NAME Anna\r\n0 TRLR\r\n"
+    (repo / "latest.ged").write_bytes(main)
+    git(repo, "commit", "-aqm", "main head")
+    git(repo, "push", "origin", "main")
+    after = (b"0 HEAD\n1 SOUR new\n1 DATE 5 MAR 2026\n2 TIME 23:59:59\n1 FILE new.ged\n"
+             b"0 @I1@ INDI\n1 NAME Changed\n0 TRLR\n")
+    go(repo, run, Exports(keep_main_head(main, after), None))
+    out = subprocess.run(["git", "show", f"{BRANCH}:latest.ged"], cwd=repo, capture_output=True, check=True).stdout
+    assert out[:out.index(b"0 @I1@")] == head.replace(b"\r\n", b"\n")
+    assert out[out.index(b"0 @I1@"):] == after[after.index(b"0 @I1@"):]
     assert len(git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines()) == 1
 
 
+def test_keep_main_head_lf_main_crlf_export():
+    main = b"0 HEAD\n1 SOUR main\n0 @I1@ INDI\n0 TRLR\n"
+    new = b"0 HEAD\r\n1 SOUR new\r\n0 @I1@ INDI\r\n1 NAME New\r\n0 TRLR\r\n"
+    assert keep_main_head(main, new) == b"0 HEAD\r\n1 SOUR main\r\n0 @I1@ INDI\r\n1 NAME New\r\n0 TRLR\r\n"
+
+
+def test_matches_main_true_when_only_head_differs(repo):
+    assert matches_main(repo, Path("latest.ged"), Exports(ged("two").replace(b"\r\n", b"\n"), None))
+
+
+def test_matches_main_false_on_record_change(repo):
+    assert not matches_main(repo, Path("latest.ged"), Exports(ged("one", "Other"), None))
+
+
+def test_matches_main_checks_xml_when_given(repo):
+    (repo / "latest.gramps").write_bytes(b"<a/>")
+    assert matches_main(repo, Path("latest.ged"), Exports(ged("one"), b"<a/>"))
+    assert not matches_main(repo, Path("latest.ged"), Exports(ged("one"), b"<b/>"))
+
+
 def test_gramps_xml_written_next_to_ged(repo, run):
-    go(repo, run, Exports(ged("one"), b"<a/>"), Exports(ged("one", "After"), b"<b/>"))
+    go(repo, run, Exports(ged("one", "After"), b"<b/>"))
     assert git(repo, "show", f"{BRANCH}:latest.gramps") == "<b/>"
 
 
 def test_no_xml_when_after_has_none(repo, run):
-    go(repo, run, Exports(ged("one"), None), Exports(ged("one", "After"), None))
+    go(repo, run, Exports(ged("one", "After"), None))
     assert "latest.gramps" not in git(repo, "ls-tree", "--name-only", BRANCH)
 
 
 def test_returns_to_main_and_pr_url(repo, run):
-    url = go(repo, run, Exports(ged("one"), None), Exports(ged("one", "After"), None))
+    url = go(repo, run, Exports(ged("one", "After"), None))
     assert url == PR_URL
     assert git(repo, "branch", "--show-current").strip() == "main"
 
 
 def test_branch_suffix_when_exists(repo, run):
-    go(repo, run, Exports(ged("one"), None), Exports(ged("one", "A"), None))
-    go(repo, run, Exports(ged("one"), None), Exports(ged("one", "B"), None))
+    go(repo, run, Exports(ged("one", "A"), None))
+    go(repo, run, Exports(ged("one", "B"), None))
     assert f"{BRANCH}-2" in git(repo, "branch", "--list")
 
 
@@ -136,7 +189,7 @@ def test_repo_of_finds_toplevel(repo, run):
 
 def test_crlf_bytes_kept(repo, run):
     after = ged("one", "After")
-    go(repo, run, Exports(ged("one"), None), Exports(after, None))
+    go(repo, run, Exports(after, None))
     out = subprocess.run(
         ["git", "show", f"{BRANCH}:latest.ged"], cwd=repo, capture_output=True, check=True
     ).stdout
@@ -150,7 +203,7 @@ def test_failure_returns_to_main_with_branch_name(repo):
         return snapshot.default_runner(args, cwd)
 
     with pytest.raises(SnapshotError, match=BRANCH):
-        go(repo, runner, Exports(ged("one"), None), Exports(ged("one", "After"), None))
+        go(repo, runner, Exports(ged("one", "After"), None))
     assert git(repo, "branch", "--show-current").strip() == "main"
     assert BRANCH in git(repo, "branch", "--list")
 
@@ -187,23 +240,16 @@ def test_branch_suffix_when_only_on_origin(repo, run):
     git(repo, "branch", BRANCH)
     git(repo, "push", "origin", BRANCH)
     git(repo, "branch", "-D", BRANCH)
-    go(repo, run, Exports(ged("one"), None), Exports(ged("one", "A"), None))
+    go(repo, run, Exports(ged("one", "A"), None))
     assert f"{BRANCH}-2" in git(repo, "branch", "--list")
-
-
-def test_pr_body_has_before_line(repo, run, calls):
-    go(repo, run, Exports(ged("one", "Edited"), None), Exports(ged("one", "A"), None))
-    assert "body" in calls[0][-1] and "before genea" in calls[0][-1]
-    go(repo, run, Exports(ged("two"), None), Exports(ged("one", "B"), None))
-    assert "matched main" in calls[1][-1]
 
 
 def test_ged_absent_on_main(repo, run):
     git(repo, "rm", "-q", "latest.ged")
     git(repo, "commit", "-m", "drop")
     git(repo, "push", "origin", "main")
-    go(repo, run, Exports(ged("one"), None), Exports(ged("one", "A"), None))
-    assert len(git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines()) == 2
+    go(repo, run, Exports(ged("one", "A"), None))
+    assert len(git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines()) == 1
 
 
 def test_failure_before_first_commit_cleans_untracked_xml(repo):
@@ -215,125 +261,11 @@ def test_failure_before_first_commit_cleans_untracked_xml(repo):
         return snapshot.default_runner(args, cwd)
 
     with pytest.raises(SnapshotError, match=BRANCH):
-        go(repo, runner, Exports(ged("one", "Edited"), b"<a/>"), Exports(ged("one", "A"), b"<b/>"))
+        go(repo, runner, Exports(ged("one", "A"), b"<b/>"))
     assert git(repo, "branch", "--show-current").strip() == "main"
     assert not (repo / "latest.gramps").exists()
     assert (repo / "latest.ged").read_bytes() == ged("one")
     check_repo(repo, snapshot.default_runner)
-
-
-def recording(calls):
-    def runner(args, cwd):
-        calls.append(args)
-        if args[0] == "gh":
-            return subprocess.CompletedProcess(args, 0, f"Creating pull request\n{PR_URL}\n", "")
-        return snapshot.default_runner(args, cwd)
-
-    return runner
-
-
-def open_review(repo, calls):
-    return snapshot.open_review(repo, Path("latest.ged"), "a", Path("genea-review/a.md"), "# review\n", "diff\n",
-                                "genea review: a", "body", recording(calls))
-
-
-def test_open_review_commits_bundle(repo):
-    calls = []
-    branch, url = open_review(repo, calls)
-    assert (branch, url) == (f"genea/{TODAY}-a-review", PR_URL)
-    steps = [a[1] for a in calls if a[0] == "git" and a[1] in ("checkout", "add", "commit", "push")]
-    assert steps == ["checkout", "add", "commit", "push", "checkout"]
-    assert [a[:3] for a in calls if a[0] == "gh" and a[1] == "pr"] == [["gh", "pr", "create"]]
-    assert git(repo, "show", f"{branch}:genea-review/a.md") == "# review\n"
-    assert git(repo, "show", f"{branch}:genea-review/a.diff") == "diff\n"
-    assert git(repo, "branch", "--show-current").strip() == "main"
-    assert not (repo / "genea-review").exists()
-
-
-def test_open_review_branch_suffix_when_taken(repo):
-    open_review(repo, [])
-    assert open_review(repo, [])[0] == f"genea/{TODAY}-a-review-2"
-
-
-def test_push_snapshots_on_review_branch(repo):
-    branch, _ = open_review(repo, [])
-    snapshot.push_snapshots(repo, Path("latest.ged"), branch, Exports(ged("one", "Edited"), None),
-                            Exports(ged("one", "After"), None), "genea: a (1 changes)", recording([]))
-    assert git(repo, "branch", "--show-current").strip() == "main"
-    log = git(repo, "log", "--format=%s", f"origin/{branch}").splitlines()
-    assert log[:2] == ["genea: a (1 changes)", f"Snapshot {TODAY} before genea"]
-    assert "NAME After" in git(repo, "show", f"origin/{branch}:latest.ged")
-    assert (repo / "latest.ged").read_bytes() == ged("one")
-    check_repo(repo, snapshot.default_runner)
-
-
-def recording(calls):
-    def runner(args, cwd):
-        calls.append(args)
-        if args[0] == "gh":
-            return subprocess.CompletedProcess(args, 0, f"Creating pull request\n{PR_URL}\n", "")
-        return snapshot.default_runner(args, cwd)
-
-    return runner
-
-
-def open_review(repo, calls):
-    return snapshot.open_review(repo, Path("latest.ged"), "a", Path("genea-review/a.md"), "# review\n", "diff\n",
-                                "genea review: a", "body", recording(calls))
-
-
-def test_open_review_commits_bundle(repo):
-    calls = []
-    branch, url = open_review(repo, calls)
-    assert (branch, url) == (f"genea/{TODAY}-a-review", PR_URL)
-    steps = [a[1] for a in calls if a[0] == "git" and a[1] in ("checkout", "add", "commit", "push")]
-    assert steps == ["checkout", "add", "commit", "push", "checkout"]
-    assert [a[:3] for a in calls if a[0] == "gh" and a[1] == "pr"] == [["gh", "pr", "create"]]
-    assert git(repo, "show", f"{branch}:genea-review/a.md") == "# review\n"
-    assert git(repo, "show", f"{branch}:genea-review/a.diff") == "diff\n"
-    assert git(repo, "branch", "--show-current").strip() == "main"
-    assert not (repo / "genea-review").exists()
-
-
-def test_open_review_branch_suffix_when_taken(repo):
-    open_review(repo, [])
-    assert open_review(repo, [])[0] == f"genea/{TODAY}-a-review-2"
-
-
-def test_push_snapshots_on_review_branch(repo):
-    branch, _ = open_review(repo, [])
-    snapshot.push_snapshots(repo, Path("latest.ged"), branch, Exports(ged("one", "Edited"), None),
-                            Exports(ged("one", "After"), None), "genea: a (1 changes)", recording([]))
-    assert git(repo, "branch", "--show-current").strip() == "main"
-    log = git(repo, "log", "--format=%s", f"origin/{branch}").splitlines()
-    assert log[:2] == ["genea: a (1 changes)", f"Snapshot {TODAY} before genea"]
-    assert git(repo, "show", f"origin/{branch}:latest.ged").encode() == ged("one", "After").replace(b"\r\n", b"\n") \
-        or git(repo, "show", f"origin/{branch}:latest.ged")  # content checked below byte-exact
-    assert (repo / "latest.ged").read_bytes() == ged("one")
-
-
-def test_push_snapshots_failure_leaves_branch_as_on_origin(repo):
-    branch, _ = open_review(repo, [])
-    before = git(repo, "rev-parse", f"origin/{branch}")
-
-    def failing_push(args, cwd):
-        if args[:2] == ["git", "push"]:
-            return subprocess.CompletedProcess(args, 1, "", "rejected")
-        return snapshot.default_runner(args, cwd)
-
-    with pytest.raises(SnapshotError, match="rejected"):
-        snapshot.push_snapshots(repo, Path("latest.ged"), branch, Exports(ged("one", "Edited"), None),
-                                Exports(ged("one", "After"), None), "t", failing_push)
-    assert git(repo, "rev-parse", branch).strip() == before.strip()
-    assert git(repo, "branch", "--show-current").strip() == "main"
-    assert git(repo, "status", "--porcelain").strip() == ""
-
-
-def test_read_from_branch(repo):
-    branch, _ = open_review(repo, [])
-    assert snapshot.read_from_branch(repo, branch, "genea-review/a.md") == "# review\n"
-    with pytest.raises(SnapshotError, match="genea-review/none.md"):
-        snapshot.read_from_branch(repo, branch, "genea-review/none.md")
 
 
 def test_same_xml_ignores_gzip_header():

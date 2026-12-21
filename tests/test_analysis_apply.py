@@ -37,6 +37,7 @@ def _repo(root):
     git(work, "config", "user.email", "t@example.com")
     git(work, "config", "core.autocrlf", "false")
     (work / "tree.ged").write_bytes(TREE.encode("utf-8"))
+    (work / "tree.gramps").write_bytes(b"<database/>")  # what the fake exports as the Gramps XML
     git(work, "add", "-A")
     git(work, "commit", "-m", "init")
     git(work, "remote", "add", "origin", str(origin))
@@ -71,16 +72,79 @@ def repo(setup):
     return setup[1]
 
 
+_KINDS = {"people": "INDI", "families": "FAM", "notes": "NOTE"}
+
+
 class _LiveExports(dict):
-    """Exports that follow the fake's objects, so before and after differ when something was written."""
+    """GED exports that follow the fake's objects.
+
+    Records the fake has not changed since the start are the lines of TREE (so main equals the first export);
+    a changed, new or removed object changes its record. `extra` replaces or adds records (xref -> text) from the
+    `extra_from`-th GED export on, to simulate a change the proposals do not explain.
+    """
 
     def __init__(self, fake):
         super().__init__()
         self.fake = fake
+        self.ged_calls = 0
+        self.extra: dict[str, str] = {}
+        self.extra_from = 2
+        self.blocks: dict[str, list[str]] = {}
+        self.order: list[str] = []
+        key = None
+        for line in TREE.splitlines():
+            if line.startswith("0 "):
+                key = line.split("@")[1] if "@" in line else line.split()[1]
+                self.order.append(key)
+            self.blocks.setdefault(key, []).append(line)
+        self.initial = self._signatures()
+
+    def accept(self):
+        """Treat what the fake holds now as what main has, without touching main's file (the tree hash stays)."""
+        self.initial = self._signatures()
+
+    def _state(self, kind, obj):
+        data = {"obj": obj}
+        data["events"] = [self.fake.objects["events"].get(r["ref"]) for r in obj.get("event_ref_list", [])]
+        return json.dumps(data, sort_keys=True)
+
+    def _signatures(self):
+        sigs = {}
+        for kind in _KINDS:
+            for obj in self.fake.objects[kind].values():
+                sigs[obj["gramps_id"]] = (kind, self._state(kind, obj))
+        return sigs
 
     def get(self, key, default=None):
-        state = {k: self.fake.objects[k] for k in ("people", "events", "families", "notes", "citations")}
-        return (f"0 HEAD\n1 SOUR {key}\n" + json.dumps(state, sort_keys=True) + "\n0 TRLR\n").encode()
+        if key != "ged":
+            return b"<database/>"
+        self.ged_calls += 1
+        now = self._signatures()
+        records = {x: list(lines) for x, lines in self.blocks.items()}
+        records["HEAD"] = ["0 HEAD", "1 SOUR GENEA_TEST", f"1 NOTE export {self.ged_calls}"]  # differs per export
+        order = list(self.order)
+        for xref, (kind, state) in now.items():
+            if self.initial.get(xref) != (kind, state):
+                records[xref] = [f"0 @{xref}@ {_KINDS[kind]}", f"1 NAME {json.dumps(state)[:60]}", f"1 _STATE {state}"]
+                if xref not in order:
+                    order.insert(len(order) - 1, xref)
+        for xref in self.initial.keys() - now.keys():
+            if xref in order:
+                order.remove(xref)
+        if self.ged_calls >= self.extra_from:
+            for xref, text in self.extra.items():
+                records[xref] = text.split("\n")
+                if xref not in order:
+                    order.insert(len(order) - 1, xref)
+        return ("\n".join(line for x in order for line in records[x]) + "\n").encode("utf-8")
+
+
+def sync_main(fake, repo):
+    """Make main hold what Gramps Web has now, as merging the snapshot PR would."""
+    (repo / "tree.ged").write_bytes(fake.exports.get("ged"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "merged snapshot")
+    git(repo, "push", "origin", "main")
 
 
 def _handle(xref):
@@ -94,6 +158,7 @@ def _event_handle(xref, tag):
 @pytest.fixture
 def fake(ctx):
     f = FakeGramps()
+    f.add("sources", {"handle": "sgenea", "gramps_id": "S99", "title": "Genea"})
     places = {}
     for row in ctx.conn.execute("SELECT DISTINCT place FROM events WHERE place IS NOT NULL AND place != ''"):
         places[row["place"]] = f.add("places", {"handle": f"pl{len(places)}", "gramps_id": f"P{len(places)}",
@@ -178,49 +243,39 @@ def test_apply_writes_and_opens_pr(ctx, fake, run, prs, repo):
     assert fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] == to_gramps_date("2 JAN 1878")
     p = _proposal(ctx, name, pid)
     assert p.status == "written" and p.written.pr == PR_URL
-    assert p.written.objects[0].handle == _event_handle("@I3@", "BIRT")
+    assert _event_handle("@I3@", "BIRT") in [o.handle for o in p.written.objects]
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: {name} (1 changes)"
     body = _body(prs)
     assert f"- {pid}: Update the event" in body and "Why: the register says so" in body
     assert "Evidence: [docs/zapis.txt]" in body
     assert git(repo, "branch", "--show-current").strip() == "main"
     lines = (store.analysis_dir(ctx.kb, name) / "writes.jsonl").read_text(encoding="utf-8").splitlines()
-    assert json.loads(lines[0])["method"] == "PUT"
+    assert json.loads(lines[-1])["method"] == "PUT"
 
 
-def test_prepare_cuts_hunks_by_proposal(ctx, run):
+def test_prepare_chooses_proposals(ctx, run):
     name = _analysis(ctx)
-    p1 = _update(ctx, name, "@I3@", "2 JAN 1878")
-    p2 = _update(ctx, name, "@I6@", "1821")  # far enough from I3 to get a hunk of its own
-    api.build_iteration(ctx, name)
-    plan = prepare(ctx, name, run=run)
-    assert "+2 DATE 2 JAN 1878" in plan.diff_hunks[p1] and "+2 DATE 1821" in plan.diff_hunks[p2]
-    assert "1821" not in plan.diff_hunks[p1]
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    p2 = _update(ctx, name, "@I6@", "1821")
     assert [p.id for p in prepare(ctx, name, only=[p2], run=run).proposals] == [p2]
     with pytest.raises(ToolError, match="p-9"):
         prepare(ctx, name, only=["p-9"], run=run)
 
 
-def test_apply_refuses_outdated_build(ctx, fake, run, repo):
+def test_apply_refuses_changed_tree(ctx, fake, run, repo):
     name = _analysis(ctx)
-    with pytest.raises(ToolError, match="analysis build"):
-        prepare(ctx, name, run=run)  # no build yet
     _update(ctx, name, "@I3@", "2 JAN 1878")
-    api.build_iteration(ctx, name)
     (repo / "tree.ged").write_bytes(TREE.replace("2 DATE 1910", "2 DATE 1911").encode("utf-8"))
-    with pytest.raises(ToolError, match="analysis build"):
+    with pytest.raises(ToolError, match="tree changed after this analysis was made. Run `genea analysis build"):
         prepare(ctx, name, run=run)
     assert fake.requests == []
 
 
-def test_apply_refuses_new_proposal_since_build(ctx, fake, run):
+def test_apply_needs_no_build(ctx, fake, run):
     name = _analysis(ctx)
-    _update(ctx, name, "@I3@", "2 JAN 1878")
-    api.build_iteration(ctx, name)
-    _update(ctx, name, "@I4@", "2 JUN 1878")
-    with pytest.raises(ToolError, match="analysis build"):
-        prepare(ctx, name, run=run)
-    assert fake.requests == []
+    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    assert store.load(ctx.kb, name).last_build is None
+    assert _apply(ctx, name, fake, run).written == [pid]
 
 
 def test_apply_refuses_dirty_or_behind_clone(ctx, fake, run, repo, setup, tmp_path):
@@ -258,12 +313,13 @@ def test_apply_refuses_dirty_or_behind_clone(ctx, fake, run, repo, setup, tmp_pa
     assert fake.requests == []
 
 
-def test_stale_and_written_mixed(ctx, fake, run, prs):
+def test_stale_and_written_mixed(ctx, fake, run, prs, repo):
     name = _analysis(ctx)
     p1 = _update(ctx, name, "@I3@", "2 JAN 1878")
     p2 = _update(ctx, name, "@I4@", "2 JUN 1878")
     api.build_iteration(ctx, name)
     fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] = to_gramps_date("5 JAN 1878")
+    fake.exports.accept()  # an edit made in Gramps Web that main already has
     result = _apply(ctx, name, fake, run)
     assert result.written == [p2] and list(result.stale) == [p1]
     assert "5 JAN 1878" in result.stale[p1]
@@ -277,6 +333,7 @@ def test_nothing_written_no_pr(ctx, fake, run, prs, repo):
     p1 = _update(ctx, name, "@I3@", "2 JAN 1878")
     api.build_iteration(ctx, name)
     fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] = to_gramps_date("5 JAN 1878")
+    fake.exports.accept()  # an edit made in Gramps Web that main already has
     result = _apply(ctx, name, fake, run)
     assert result.pr is None and result.written == [] and p1 in result.stale
     assert prs == []
@@ -301,12 +358,13 @@ def test_link_child_to_new_person_in_same_apply(ctx, fake, run):
     assert {"_class": "ChildRef", "ref": handle} in fake.objects["families"][_handle("@F1@")]["child_ref_list"]
 
 
-def test_link_child_goes_stale_with_its_person(ctx, fake, run):
+def test_link_child_goes_stale_with_its_person(ctx, fake, run, repo):
     name = _analysis(ctx)
     person, link = _new_child(ctx, name)
     api.build_iteration(ctx, name)
     fake.add("people", {"handle": "dup", "gramps_id": "I99", "profile": {
         "name_given": "Mária", "name_surname": "Weiss", "birth": {"date": "1883"}}})
+    fake.exports.accept()  # an edit made in Gramps Web that main already has
     result = _apply(ctx, name, fake, run)
     assert result.written == [] and set(result.stale) == {person, link}
     assert "was not written" in result.stale[link]
@@ -332,11 +390,12 @@ def test_saved_after_each_proposal(ctx, fake, run, monkeypatch):
     assert _proposal(ctx, name, p2).status == "active"
 
 
-def test_undo_restores_and_reactivates(ctx, fake, run, prs):
+def test_undo_restores_and_reactivates(ctx, fake, run, prs, repo):
     name = _analysis(ctx)
     pid = _update(ctx, name, "@I3@", "2 JAN 1878")
     api.build_iteration(ctx, name)
     _apply(ctx, name, fake, run)
+    sync_main(fake, repo)
     result = undo_proposal(ctx, name, pid, fake.transport, run)
     assert result.failed == {} and result.pr == PR_URL
     assert fake.objects["events"][_event_handle("@I3@", "BIRT")]["date"] == to_gramps_date("1 JAN 1878")
@@ -345,27 +404,33 @@ def test_undo_restores_and_reactivates(ctx, fake, run, prs):
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: undo {name} {pid}"
 
 
-def test_undo_new_person_newest_first(ctx, fake, run):
+def test_undo_new_person_newest_first(ctx, fake, run, repo, prs):
     name = _analysis(ctx)
     person, link = _new_child(ctx, name)
     api.build_iteration(ctx, name)
     people = set(fake.objects["people"])
     _apply(ctx, name, fake, run)
+    sync_main(fake, repo)
     with pytest.raises(ToolError, match=f"undo {link} first"):
         undo_proposal(ctx, name, person, fake.transport, run)
     assert undo_proposal(ctx, name, link, fake.transport, run).failed == {}
+    assert "Changed but not written" not in _body(prs)
+    sync_main(fake, repo)
     assert fake.objects["families"][_handle("@F1@")]["child_ref_list"] == [
         {"ref": _handle(x)} for x in ("@I3@", "@I4@", "@I5@")]
     assert undo_proposal(ctx, name, person, fake.transport, run).failed == {}
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+    assert "Written but missing" not in _body(prs)
     assert set(fake.objects["people"]) == people and len(fake.objects["events"]) == 6
 
 
-def test_undo_conflict_leaves_written(ctx, fake, run):
+def test_undo_conflict_leaves_written(ctx, fake, run, repo):
     name = _analysis(ctx)
     pid = _update(ctx, name, "@I3@", "2 JAN 1878")
     api.build_iteration(ctx, name)
     _apply(ctx, name, fake, run)
     fake.objects["events"][_event_handle("@I3@", "BIRT")]["description"] = "edited by hand"
+    sync_main(fake, repo)
     result = undo_proposal(ctx, name, pid, fake.transport, run)
     assert f"undo event {_event_handle('@I3@', 'BIRT')}" in result.failed[pid]
     assert result.pr is None
@@ -423,9 +488,11 @@ def test_family_proposal_cannot_be_checked_in_the_index(ctx, fake, run):
 
 
 def test_snapshot_only(ctx, fake, run, prs, repo):
+    assert "matches main" in snapshot_only(ctx, GED, fake.transport, run)
+    fake.add("people", {"handle": "hnew", "gramps_id": "I99", "profile": {}})
     assert snapshot_only(ctx, GED, fake.transport, run).endswith(PR_URL)
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] Snapshot {snapshot._today()} from Gramps Web"
-    assert "no genea writes" in _body(prs)
+    assert "changes not yet in main" in _body(prs)
     assert git(repo, "log", "--format=%s", "-1", f"genea/{snapshot._today()}-snapshot").strip().endswith(
         "from Gramps Web")
     git(repo, "merge", f"genea/{snapshot._today()}-snapshot")
@@ -501,16 +568,17 @@ def test_failed_new_person_makes_its_link_stale(ctx, fake, run):
     assert result.stale[link] == f"{person} was not written"
 
 
-def test_partial_undo_says_how_many(ctx, fake, run):
+def test_partial_undo_says_how_many(ctx, fake, run, repo):
     name = _analysis(ctx)
     person, _ = _new_child(ctx, name)
     api.withdraw(ctx, name, "p-2")
     api.build_iteration(ctx, name)
     _apply(ctx, name, fake, run)
+    sync_main(fake, repo)
     p = _proposal(ctx, name, person)
     created = next(o.handle for o in p.written.objects if o.kind == "people")
     newest = max(o.transaction for o in p.written.objects)
-    oldest = min(o.transaction for o in p.written.objects)
+    oldest = next(o.transaction for o in p.written.objects if o.kind == "people" and o.created)
     count = len({o.transaction for o in p.written.objects})
     real = fake._undo
 
@@ -521,10 +589,11 @@ def test_partial_undo_says_how_many(ctx, fake, run):
 
     fake._undo = undo
     result = undo_proposal(ctx, name, person, fake.transport, run)
-    assert f"{count - 1} of {count} transaction(s) were undone in Gramps, the rest stay" in result.failed[person]
+    undone = len({o.transaction for o in p.written.objects if o.transaction > oldest})
+    assert f"{undone} of {count} transaction(s) were undone in Gramps, the rest stay" in result.failed[person]
     assert "fix person" in result.failed[person]
     assert _proposal(ctx, name, person).status == "written"
-    assert [o.transaction for o in _proposal(ctx, name, person).written.objects] == [oldest]
+    assert {o.transaction for o in _proposal(ctx, name, person).written.objects} == {oldest, min(o.transaction for o in p.written.objects)}  # the citation made before the person, and the person
     assert created in fake.objects["people"] and newest != oldest
 
 
@@ -554,109 +623,144 @@ def test_prepare_refuses_undecided(ctx, fake, run):
     assert [p.id for p in prepare(ctx, name, run=run).proposals] == [pid]
 
 
-def _open_review(ctx, name, run):
-    from genea.analysis.apply import open_review_pr
-
-    return open_review_pr(ctx, name, run)
+def _no_writes(fake):
+    return [r for r in fake.requests if r[0] in ("POST", "PUT") and r[1] != "/api/token/"]
 
 
-def _edit_review_branch(repo, analysis, edit):
-    """What the user does in the PR: another commit on the review branch."""
-    git(repo, "checkout", analysis.review.branch)
-    path = repo / analysis.review.file
-    path.write_text(edit(path.read_text(encoding="utf-8")), encoding="utf-8")
-    git(repo, "commit", "-am", "review")
-    git(repo, "push")
-    git(repo, "checkout", "main")
+def _no_writes_since(fake, start):
+    return [r for r in fake.requests[start:] if r[0] in ("POST", "PUT") and r[1] != "/api/token/"]
 
 
-def test_open_review_pr_saves_the_review(ctx, repo, run, prs):
+def test_apply_refuses_when_gramps_differs_from_main(ctx, fake, run, prs):
     name = _analysis(ctx)
     _update(ctx, name, "@I3@", "2 JAN 1878")
-    assert _open_review(ctx, name, run) == PR_URL
-    review = store.load(ctx.kb, name).review
-    assert review.pr == PR_URL and review.file == f"genea-review/{name}.md"
-    assert review.branch.endswith(f"{name}-review")
-    assert "### p-1:" in git(repo, "show", f"{review.branch}:{review.file}")
-    assert len(prs) == 1 and git(repo, "branch", "--show-current").strip() == "main"
-    assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea review: {name}"
-
-
-def test_apply_from_review_withdraws_dropped(ctx, fake, run, repo, prs):
-    from genea.analysis.apply import read_review
-
-    name = _analysis(ctx)
-    first = _update(ctx, name, "@I3@", "2 JAN 1878")
-    second = _update(ctx, name, "@I4@", "2 JUN 1878")
-    _open_review(ctx, name, run)
-
-    def drop_second(text):
-        out, skipping = [], False
-        for line in text.splitlines():
-            if line.startswith("#"):
-                skipping = line.startswith(f"### {second}:")
-            if not skipping:
-                out.append(line)
-        return "\n".join(out) + "\n"
-
-    _edit_review_branch(repo, store.load(ctx.kb, name), drop_second)
-    read_review(ctx, name, run)
-    assert _proposal(ctx, name, second).status == "withdrawn"
-    result = _apply(ctx, name, fake, run)
-    assert result.written == [first] and len(prs) == 1 and result.pr == PR_URL
-    branch = store.load(ctx.kb, name).review.branch
-    assert git(repo, "log", "--format=%s", f"origin/{branch}").splitlines()[0] == "[tree] genea: " + name + " (1 changes)"
-    assert _proposal(ctx, name, first).written.pr == PR_URL
-
-
-def test_review_with_other_edits_is_reported(ctx, fake, run, repo):
-    from genea.analysis.apply import read_review
-
-    name = _analysis(ctx)
-    _update(ctx, name, "@I3@", "2 JAN 1878")
-    _open_review(ctx, name, run)
-    _edit_review_branch(repo, store.load(ctx.kb, name), lambda text: text.replace("Why:", "Because:"))
-    read_review(ctx, name, run)
-    assert "not applied" in _apply(ctx, name, fake, run).message
-
-
-def test_read_review_refuses_a_bad_decision_and_writes_nothing(ctx, fake, run, repo):
-    from genea.analysis.apply import read_review
-
-    name = _analysis(ctx)
-    api.propose(ctx, name, "add_event", {"person_id": f"{GED}#@I3@", "type": "BIRT", "date": "2 JAN 1878"},
-                CITE, "why", conflict_line=_line(ctx, "@I3@"))
-    _open_review(ctx, name, run)
-    _edit_review_branch(repo, store.load(ctx.kb, name),
-                        lambda text: text.replace("decision: undecided", "decision: maybe"))
-    with pytest.raises(ToolError, match="maybe"):
-        read_review(ctx, name, run)
+    fake.exports.extra = {"I6": "0 @I6@ INDI\n1 NAME Peter /Bielik/ edited"}
+    fake.exports.extra_from = 1  # a user edit in Gramps Web that main does not have
+    plan = prepare(ctx, name, run=run)
+    with pytest.raises(ToolError, match=f"Nothing was written.*not in main.*open, merge it.*genea snapshot {GED}.*git pull.*try again"):
+        apply_analysis(ctx, plan, fake.transport, run)
+    assert _no_writes(fake) == [] and prs == []
     assert _proposal(ctx, name, "p-1").status == "active"
-    assert not [r for r in fake.requests if r[0] in ("POST", "PUT")]
 
 
-def test_review_decision_replaces(ctx, fake, run, repo):
-    from genea.analysis.apply import read_review
-
+def test_apply_refuses_when_document_source_missing(ctx, fake, run, prs):
     name = _analysis(ctx)
-    api.propose(ctx, name, "add_event", {"person_id": f"{GED}#@I3@", "type": "BIRT", "date": "2 JAN 1878",
-                                         "place": "Brno"}, CITE, "why", conflict_line=_line(ctx, "@I3@"))
-    _open_review(ctx, name, run)
-    _edit_review_branch(repo, store.load(ctx.kb, name),
-                        lambda text: text.replace("decision: undecided", "decision: replace"))
-    read_review(ctx, name, run)
-    assert _apply(ctx, name, fake, run).written == ["p-1"]
-    old = fake.objects["events"]["e" + "I3BIRT"]
-    assert len(old["note_list"]) == 1
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    del fake.objects["sources"]["sgenea"]
+    with pytest.raises(ToolError, match="Nothing was written to Gramps Web: source 'Genea' not in Gramps"):
+        _apply(ctx, name, fake, run)
+    assert _no_writes(fake) == [] and prs == []
 
 
-def test_read_review_after_a_first_apply(ctx, fake, run, repo):
-    from genea.analysis.apply import read_review
-
+def test_apply_opens_one_commit_pr_without_head_noise(ctx, fake, run, repo, prs):
     name = _analysis(ctx)
-    first = _update(ctx, name, "@I3@", "2 JAN 1878")
-    _open_review(ctx, name, run)
-    read_review(ctx, name, run)
-    assert _apply(ctx, name, fake, run).written == [first]
-    read_review(ctx, name, run)  # the PR file still holds the written item's section
-    assert _proposal(ctx, name, first).status == "written"
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    _apply(ctx, name, fake, run)
+    branch = git(repo, "branch", "--list", "genea/*", "--format=%(refname:short)").split()[0]
+    assert len(git(repo, "log", "--format=%H", f"main..{branch}").split()) == 1
+    committed = git(repo, "show", f"{branch}:tree.ged").split("0 @")[0]
+    assert "export 2" not in committed  # the export's own HEAD is not in the PR
+    assert committed == git(repo, "show", "main:tree.ged").split("0 @")[0]  # main's HEAD record
+    assert git(repo, "diff", "--name-only", "main", branch).split() == ["tree.ged"]
+
+
+def test_apply_pr_body_has_check_section(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    _apply(ctx, name, fake, run)
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+    assert "Changed but not written" not in _body(prs)
+
+
+def test_apply_pr_body_names_the_records_of_each_proposal(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    p1 = _update(ctx, name, "@I3@", "2 JAN 1878")
+    p2 = _update(ctx, name, "@I4@", "2 JUN 1878")
+    _apply(ctx, name, fake, run)
+    body = _body(prs)
+    assert f"- {p1}:" in body and f"- {p2}:" in body
+    assert body.count("  Records: ") == 2
+    assert f"event {_event_handle('@I3@', 'BIRT')}" in body and f"event {_event_handle('@I4@', 'BIRT')}" in body
+
+
+def test_apply_pr_body_lists_unexpected_record(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    fake.exports.extra = {"I6": "0 @I6@ INDI\n1 NAME Peter /Bielik/ edited"}  # only the second export has it
+    result = _apply(ctx, name, fake, run)
+    assert result.pr == PR_URL and result.written == [pid]
+    assert "Changed but not written by genea:\n- I6" in _body(prs)
+    assert "Changed but not written by genea:\n- I6" in result.message
+
+
+def test_undo_refuses_when_gramps_differs_from_main(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    _apply(ctx, name, fake, run)  # the PR is not merged: main lacks the write
+    start = len(fake.requests)
+    prs.clear()
+    with pytest.raises(ToolError, match=f"Nothing was undone.*not in main.*open, merge it.*genea snapshot {GED}.*git pull.*try again"):
+        undo_proposal(ctx, name, pid, fake.transport, run)
+    assert _no_writes_since(fake, start) == [] and prs == []
+    assert not [r for r in fake.requests[start:] if "undo" in r[1]]
+    assert _proposal(ctx, name, pid).status == "written"
+
+
+def test_undo_pr_has_check_section(ctx, fake, run, prs, repo):
+    name = _analysis(ctx)
+    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    _apply(ctx, name, fake, run)
+    sync_main(fake, repo)
+    undo_proposal(ctx, name, pid, fake.transport, run)
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+
+
+def test_prepare_follows_the_last_build_after_the_tree_changes(ctx, run, repo):
+    name = _analysis(ctx)
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    changed = TREE.replace("2 DATE 1910", "2 DATE 1911").encode("utf-8")
+    (repo / "tree.ged").write_bytes(changed)
+    with pytest.raises(ToolError, match=f"genea analysis build {name}"):  # never built: analysis.base_hash
+        prepare(ctx, name, run=run)
+    (repo / "tree.ged").write_bytes(TREE.encode("utf-8"))
+    api.build_iteration(ctx, name)
+    assert prepare(ctx, name, run=run).proposals
+    (repo / "tree.ged").write_bytes(changed)
+    with pytest.raises(ToolError, match="tree changed"):
+        prepare(ctx, name, run=run)
+    git(repo, "commit", "-am", "tree changed")
+    git(repo, "push", "origin", "main")
+    index_kb(ctx.kb, FakeEmbedder())
+    api.build_iteration(ctx, name)  # refreshes last_build
+    assert prepare(ctx, name, run=run).proposals
+
+
+def test_link_to_a_person_written_in_an_earlier_run_has_a_clean_check(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    person, link = _new_child(ctx, name)
+    plan = prepare(ctx, name, only=[person], run=run)
+    apply_analysis(ctx, plan, fake.transport, run)
+    fake.exports.accept()  # the first PR was merged
+    result = apply_analysis(ctx, prepare(ctx, name, only=[link], run=run), fake.transport, run)
+    assert result.written == [link]
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+    assert "Changed but not written" not in result.message
+
+
+def test_failed_proposal_owner_is_not_listed_as_unexpected(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    failing = _update(ctx, name, "@I3@", "2 JAN 1878")
+    ok = _update(ctx, name, "@I4@", "2 JUN 1878")
+    fake.fail_on[("PUT", "/api/events/")] = 500
+    fake.exports.extra = {"I3": "0 @I3@ INDI\n1 NAME x\n1 CHAN\n2 DATE 1 JAN 2027"}  # the cleanup's new CHAN date
+    result = _apply(ctx, name, fake, run)
+    assert failing in result.failed and result.written == [ok]
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+
+
+def test_snapshot_pr_body_is_neutral(ctx, fake, run, prs):
+    fake.exports.extra = {"I6": "0 @I6@ INDI\n1 NAME Peter /Bielik/ edited"}
+    fake.exports.extra_from = 1
+    snapshot_only(ctx, GED, fake.transport, run)
+    assert "The tree as it is in Gramps Web, changes not yet in main." in _body(prs)
+    assert "no genea writes" not in _body(prs)
