@@ -61,9 +61,17 @@ def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDo
 
     others_forms: dict[tuple[str, str], set[str]] = {}
 
-    def ambiguous(chunk_id: int, text: str) -> bool:
-        """Another person linked to this chunk shares a name form with this person, and the text has it."""
+    def tag_names(path: str) -> set[str]:
+        return {r[0] for r in ctx.conn.execute(
+            "SELECT d.xref FROM doc_people d JOIN files f ON f.id = d.file_id "
+            "WHERE f.path = ? AND d.linked = 1", (path,))}
+
+    def ambiguous(chunk_id: int, text: str, path: str) -> bool:
+        """Another person linked to this chunk shares a name form with this person, and the text has it.
+
+        A tag block that names this person by id and not the namesake settles the question."""
         padded = None
+        tags = tag_names(path) if path in tagged else set()
         for other in ctx.conn.execute(
                 "SELECT p.* FROM links l JOIN persons p ON p.ged_file = l.person_ged_file "
                 "AND p.xref = l.person_xref WHERE l.source_kind = 'chunk' AND l.source_id = ? "
@@ -72,7 +80,7 @@ def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDo
             if key not in others_forms:
                 others_forms[key] = set(_forms(other))
             shared = others_forms[key] & forms.keys()
-            if shared:
+            if shared and not (xref in tags and other["xref"] not in tags):
                 padded = padded or f" {normalize(text)} "
                 if any(f" {form} " in padded for form in shared):
                     return True
@@ -97,7 +105,7 @@ def documents_about(ctx: ToolContext, person_id: str, page: int = 1) -> PersonDo
     for path, chunks in by_file.items():
         chunks.sort(key=lambda r: (r["page"] or 0, r["start_s"] or 0.0, r["chunk_no"]))
         confidence = max(r["confidence"] for r in chunks)
-        entries.append((path, chunks, confidence, any(ambiguous(r["id"], r["text"]) for r in chunks)))
+        entries.append((path, chunks, confidence, any(ambiguous(r["id"], r["text"], path) for r in chunks)))
     entries.sort(key=lambda e: (e[0] not in tagged, -e[2], -len(e[1]), e[0]))
 
     pages = max(1, math.ceil(len(entries) / FILES_PER_PAGE))

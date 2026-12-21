@@ -114,3 +114,13 @@ def test_summaries_are_never_returned(tools):
     transcript = next(f for f in r.files if f.file == f"docs/{NAME}")
     assert transcript.mentions[0].start_s == 0.0 and "Josef Novák" in transcript.mentions[0].snippet
     assert not {(f.file, m.chunk) for f in r.files for m in f.mentions} & summaries
+
+
+def test_tag_block_naming_one_namesake_settles_ambiguity(tools):
+    (tools.kb.root / "tagged_jan.md").write_text(
+        "Doc type: letters\nPeople: I3 (sender)\n\nJan Novák wrote a letter.\n", encoding="utf-8")
+    _reindex(tools)
+    jan = documents_about(tools, "tree.ged#@I3@")
+    by_file = {f.file: f for f in jan.files}
+    assert by_file["tagged_jan.md"].tagged and not by_file["tagged_jan.md"].ambiguous
+    assert by_file["docs/kronika.txt"].ambiguous
