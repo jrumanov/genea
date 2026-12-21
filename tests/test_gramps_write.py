@@ -429,3 +429,11 @@ def test_replaced_event_note_has_no_proposal_id(client, fake, log):
     write(client, conflicting_birth("replace"), log)
     text = fake.objects["notes"][fake.objects["events"]["e1"]["note_list"][0]]["text"]["string"]
     assert "p-1" not in text and "Source:" not in text
+
+
+def test_owner_put_failure_leaves_no_orphan_citation(client, fake, log):
+    fake.fail_on[("PUT", "/api/people/")] = 412
+    with pytest.raises(Conflict, match=r"\(cleaned up\)"):
+        write(client, note_prop({"text": "hello"}, [SourceRef(file="docs/a.pdf")]), log)
+    assert fake.objects["citations"] == {} and fake.objects["notes"] == {}
+    assert fake.objects["people"]["i1"]["note_list"] == []

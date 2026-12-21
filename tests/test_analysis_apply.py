@@ -526,7 +526,7 @@ def test_partial_undo_says_how_many(ctx, fake, run):
     assert f"{undone} of {count} transaction(s) were undone in Gramps, the rest stay" in result.failed[person]
     assert "fix person" in result.failed[person]
     assert _proposal(ctx, name, person).status == "written"
-    assert {o.transaction for o in _proposal(ctx, name, person).written.objects} <= {oldest, min(o.transaction for o in p.written.objects)}
+    assert {o.transaction for o in _proposal(ctx, name, person).written.objects} == {oldest, min(o.transaction for o in p.written.objects)}  # the citation made before the person, and the person
     assert created in fake.objects["people"] and newest != oldest
 
 
