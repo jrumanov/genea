@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from genea.analysis.models import WriteRecord, WrittenObject
+from genea.links import page_key
 from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.gramps.client import Conflict, GrampsClient, GrampsError
 from genea.gramps.resolve import TAG_TO_GRAMPS, Target
@@ -72,8 +73,9 @@ def _add_event_ref(person: dict, event_handle: str, type_name: str, role: str = 
 
 
 class _Writer:
-    def __init__(self, client: GrampsClient, log: WriteLog, proposal_id: str):
+    def __init__(self, client: GrampsClient, log: WriteLog, proposal_id: str, links=None):
         self.client, self.log, self.proposal_id = client, log, proposal_id
+        self.links = links  # CitationLinks or None: pages without it are the plain KB citation
         self.objects: list[WrittenObject] = []
         self.originals: list[tuple[str, dict]] = []  # (kind, object as read before its first PUT)
 
@@ -166,11 +168,11 @@ class _Writer:
         return out
 
 
-def write_proposal(client: GrampsClient, target: Target, log: WriteLog) -> WriteRecord:
+def write_proposal(client: GrampsClient, target: Target, log: WriteLog, links=None) -> WriteRecord:
     """Raise Conflict (412) or GrampsError after deleting what was created for this proposal, restoring what it
     updated and naming anything that could not be restored."""
     p = target.proposal
-    w = _Writer(client, log, p.id)
+    w = _Writer(client, log, p.id, links)
     try:
         WRITERS[p.operation](w, target)
     except Exception as e:  # not BaseException: Ctrl-C and SystemExit pass through
@@ -205,13 +207,13 @@ def _cite(w: _Writer, t: Target, obj: dict) -> dict:
     have = set()
     for h in obj.get("citation_list") or []:
         c, _ = w.client.get("citations", h)
-        have.add((c.get("source_handle"), c.get("page") or ""))
+        have.add((c.get("source_handle"), page_key(c.get("page") or "")))
     handles = list(obj.get("citation_list") or [])
     for ref in t.proposal.sources:
-        page = citation_page(ref)
-        if (t.document_source, page) in have:
+        page = w.links.page(ref) if w.links else citation_page(ref)
+        if (t.document_source, page_key(page)) in have:
             continue
-        have.add((t.document_source, page))
+        have.add((t.document_source, page_key(page)))
         handles.append(w.create("citations", {"_class": "Citation", "source_handle": t.document_source,
                                               "page": page}))
     return {**obj, "citation_list": handles} if handles else obj

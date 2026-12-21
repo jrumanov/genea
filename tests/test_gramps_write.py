@@ -467,3 +467,31 @@ def test_owner_put_failure_leaves_no_orphan_citation(client, fake, log):
         write(client, note_prop({"text": "hello"}, [SourceRef(file="docs/a.pdf")]), log)
     assert fake.objects["citations"] == {} and fake.objects["notes"] == {}
     assert fake.objects["people"]["i1"]["note_list"] == []
+
+
+class _Links:
+    def page(self, ref):
+        return f"{ref.file} · perlite: https://p/{ref.file}"
+
+
+def _link_with(client, p, log, links):
+    target = Resolver(client).resolve(p, {})
+    return write_proposal(client, target, log, links=links)
+
+
+def test_citation_page_carries_the_links(client, fake, log):
+    p = link()
+    p.sources = [SourceRef(file="docs/a.md")]
+    _link_with(client, p, log, _Links())
+    pages = [c["page"] for c in fake.objects["citations"].values()]
+    assert pages == ["docs/a.md · perlite: https://p/docs/a.md"]
+
+
+def test_plain_citation_from_an_earlier_run_is_not_cited_again(client, fake, log):
+    p = link()
+    p.sources = [SourceRef(file="docs/a.md")]
+    write(client, p, log)  # an earlier run, before links existed
+    fake.objects["families"]["f1"]["child_ref_list"] = []
+    fake.objects["people"]["i2"]["parent_family_list"] = []
+    _link_with(client, p, log, _Links())
+    assert len(fake.objects["families"]["f1"]["citation_list"]) == 1
