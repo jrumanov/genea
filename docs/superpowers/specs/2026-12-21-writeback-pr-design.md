@@ -1,6 +1,6 @@
 # Write-back PR that shows only what genea added
 
-Status: draft for approval, 2026-12-21. Extends `2026-11-05-gramps-web-writeback-design.md` and
+Status: implemented, live check pending (2026-12-21). Extends `2026-11-05-gramps-web-writeback-design.md` and
 `2026-11-07-person-info-collect-design.md`.
 
 ## Intent and why
