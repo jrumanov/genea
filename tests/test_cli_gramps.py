@@ -2,7 +2,7 @@ import sys
 import types
 
 import pytest
-from test_analysis_apply import CITE, GED, PR_URL, _analysis, _update, ctx, fake, prs, repo, run, setup  # noqa: F401
+from test_analysis_apply import CITE, GED, PR_URL, _analysis, _line, _update, ctx, fake, prs, repo, run, setup  # noqa: F401
 from typer.testing import CliRunner
 
 from genea.analysis import api, store
@@ -132,13 +132,28 @@ def test_login_keyring_error_is_clean(cli, fake, monkeypatch):
     assert "Traceback" not in result.output
 
 
-def test_review_prints_the_pr_and_apply_reads_it(ctx, cli, fake, repo):
+def test_review_prints_the_file_and_opens_no_pr(ctx, cli, fake, prs):
     name = _analysis(ctx)
-    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    _update(ctx, name, "@I3@", "2 JAN 1878")
     result = cli("analysis", "review", name)
     assert result.exit_code == 0, result.output
-    assert PR_URL in result.output and _writes(fake) == []
-    assert store.load(ctx.kb, name).review.pr == PR_URL
-    applied = cli("analysis", "apply", name, "--yes")
-    assert applied.exit_code == 0, applied.output
-    assert store.load(ctx.kb, name).proposals[0].status == "written" and pid in applied.output
+    assert "### p-1" in result.output and PR_URL not in result.output
+    assert prs == [] and _writes(fake) == []
+    assert (store.analysis_dir(ctx.kb, name) / "review.md").is_file()
+
+
+def test_decide_command(ctx, cli):
+    name = _analysis(ctx)
+    api.propose(ctx, name, "add_event", {"person_id": f"{GED}#@I3@", "type": "BIRT", "date": "2 JAN 1878"},
+                CITE, "why", conflict_line=_line(ctx, "@I3@"))
+    result = cli("analysis", "decide", name, "p-1", "keep")
+    assert result.exit_code == 0, result.output
+    assert store.load(ctx.kb, name).proposals[0].conflict.decision == "keep"
+    assert cli("analysis", "decide", name, "p-1", "maybe").exit_code == 1
+
+
+def test_kind_command(ctx, cli):
+    name = _analysis(ctx)
+    api.propose(ctx, name, "add_note", {"person_id": f"{GED}#@I3@", "text": "x"}, CITE, "why")
+    assert cli("analysis", "kind", name, "p-1", "todo").exit_code == 0
+    assert store.load(ctx.kb, name).proposals[0].payload["kind"] == "todo"

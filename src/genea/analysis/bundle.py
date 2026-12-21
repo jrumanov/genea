@@ -1,25 +1,21 @@
-"""The review bundle: one Markdown file per analysis, edited in a PR, read back by apply.
+"""The review file: one plain-text Markdown file per analysis showing exactly what apply would write.
 
-Only two edits mean something: deleting an item's section drops it, and the `decision:` line of a conflict.
+It is only read by the user (in Claude or an editor); nothing reads it back. Decisions and note kinds are set with
+`genea analysis decide` and `genea analysis kind`.
 """
 
 from __future__ import annotations
 
-import re
+from pathlib import Path
 
+from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal
-from genea.analysis.sourcenote import with_source
+from genea.analysis.sourcenote import citation_page, event_description, note_text
 from genea.changes.export import describe_operation
-from genea.tools.base import ToolError
+from genea.tools.base import ToolContext
 
 SECTIONS = ("Events", "Residences", "Notes", "Conflicts", "Leads", "Other")
-DECISIONS = ("keep", "replace", "both", "undecided")
-_ITEM = re.compile(r"^### (p-\d+): ")
-_DECISION = re.compile(r"^decision:\s*(.*?)\s*$", re.IGNORECASE)
-
-INTRO = """To drop an item, delete its whole section (from its `###` line to the next `###` or `##` line) and commit.
-To decide a conflict, edit its `decision:` line to `keep` (leave the tree as it is), `replace` (add the new value
-and mark the old one) or `both`. Nothing else in this file is read."""
+DECISIONS = ("keep", "replace", "both")
 
 
 def _section(p: Proposal) -> str:
@@ -32,65 +28,41 @@ def _section(p: Proposal) -> str:
     return "Other"
 
 
-def _safe(text: str) -> list[str]:
-    """Body lines that cannot be mistaken for a header or a decision when the file is read back."""
-    return [("\\" + line) if line.startswith("#") or _DECISION.match(line) else line for line in text.splitlines()]
-
-
-def _item(p: Proposal) -> list[str]:
+def _item(p: Proposal, document_source: str) -> list[str]:
     lines = [f"### {p.id}: " + " ".join(describe_operation(p.operation, p.payload).split()), ""]
     if p.operation == "add_note":
-        lines += _safe(with_source(p.payload["text"], p.sources)) + [""]
-    elif p.operation == "add_event" and p.payload.get("note"):
-        lines += _safe(with_source(p.payload["note"], p.sources)) + [""]
+        lines += note_text(p.payload["text"], p.payload.get("kind")).splitlines() + [""]
+    elif p.operation == "add_event":
+        pl = p.payload
+        lines.append(f"Type: {pl['type']}")
+        for label, value in (("Date", pl.get("date")), ("Place", pl.get("place")),
+                             ("Description", event_description(pl))):
+            if value:
+                lines.append(f"{label}: {value}")
+        if pl.get("note"):
+            lines += ["Note:", *note_text(pl["note"]).splitlines()]
+        lines.append("")
+    lines += [f"Citation: {document_source}, {citation_page(s)}" for s in p.sources]
     lines.append("Why: " + " ".join(p.rationale.split()))
-    lines.append("Sources: " + "; ".join(s.cite() for s in p.sources))
     if p.conflict is not None:
-        lines += [f"Existing: {p.conflict.existing}", f"decision: {p.conflict.decision}"]
+        lines += [f"Existing: {p.conflict.existing}", f"Decision: {p.conflict.decision}"]
     return lines + [""]
 
 
-def render_bundle(analysis: Analysis) -> str:
+def render_review(analysis: Analysis, document_source: str = "Genea") -> str:
     active = [p for p in analysis.proposals if p.status == "active"]
-    out = [f"# Genea review: {analysis.name}", "", *INTRO.splitlines(), ""]
+    out = [f"# Genea review: {analysis.name}", ""]
     for section in SECTIONS:
         items = [p for p in active if _section(p) == section]
         if items:
             out += [f"## {section}", ""]
             for p in items:
-                out += _item(p)
+                out += _item(p, document_source)
     return "\n".join(out)
 
 
-def parse_bundle(text: str, analysis: Analysis) -> tuple[set[str], dict[str, str]]:
-    """The ids of the items left in the file and the decision written for each conflict."""
-    active = {p.id: p for p in analysis.proposals if p.status != "withdrawn"}  # written ones keep their section
-    kept: set[str] = set()
-    decisions: dict[str, str] = {}
-    current: Proposal | None = None
-    for n, line in enumerate(text.splitlines(), start=1):
-        line = line.lstrip("﻿") if n == 1 else line
-        if line.startswith("#"):
-            if n == 1 and line.startswith("# "):
-                continue
-            if match := _ITEM.match(line):
-                pid = match.group(1)
-                if pid not in active:
-                    raise ToolError(f"line {n}: {pid} is not a proposal of this analysis.")
-                if pid in kept:
-                    raise ToolError(f"line {n}: {pid} appears twice.")
-                kept.add(pid)
-                current = active[pid]
-            elif re.fullmatch(r"## (" + "|".join(SECTIONS) + ")", line):
-                current = None
-            else:
-                raise ToolError(f"line {n}: {line[:60]!r} is not a section or item header; keep the headers as "
-                                "they were.")
-        elif match := _DECISION.match(line):
-            word = match.group(1).lower()
-            if current is None or current.conflict is None:
-                raise ToolError(f"line {n}: this item has no conflict to decide.")
-            if word not in DECISIONS:
-                raise ToolError(f"line {n}: decision {match.group(1)!r} must be keep, replace, both or undecided.")
-            decisions[current.id] = word
-    return kept, decisions
+def write_review(ctx: ToolContext, name: str) -> Path:
+    """Write review.md in the analysis folder and return its path."""
+    path = store.analysis_dir(ctx.kb, name) / "review.md"
+    store.write_atomic(path, render_review(store.load(ctx.kb, name), ctx.kb.settings.gramps_document_source))
+    return path
