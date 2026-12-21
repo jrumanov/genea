@@ -30,3 +30,8 @@ def test_superseded_text_has_no_id():
 
 def test_residence_description_is_slovak():
     assert event_description({"address": "Hlavná 5"}) == "Adresa: Hlavná 5"
+
+
+def test_citation_page_strips_only_the_outer_brackets():
+    assert citation_page(SourceRef(file="[old]/a.md", page=2)) == "[old]/a.md p.2"
+    assert citation_page(SourceRef(file="[a.md")) == "[a.md"

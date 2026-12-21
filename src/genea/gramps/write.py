@@ -275,8 +275,8 @@ def _add_source_citation(w: _Writer, t: Target) -> None:
 def _link_child(w: _Writer, t: Target) -> None:
     _, family, etag = t.reads["family"]
     child_handle = t.child_handle
-    w.update("families", {**family, "child_ref_list": [*(family.get("child_ref_list") or []),
-                                                       {"_class": "ChildRef", "ref": child_handle}]}, etag)
+    w.update("families", _cite(w, t, {**family, "child_ref_list": [*(family.get("child_ref_list") or []),
+                                                                  {"_class": "ChildRef", "ref": child_handle}]}), etag)
     # The fake server does not maintain parent_family_list, so the second PUT below runs there; whether the
     # live Gramps Web server does it on the family PUT is checked in Task 9.
     child, child_etag = w.client.get("people", child_handle)

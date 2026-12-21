@@ -10,7 +10,7 @@ from pathlib import Path
 
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal
-from genea.analysis.sourcenote import citation_page, event_description, note_text
+from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.changes.export import describe_operation
 from genea.tools.base import ToolContext
 
@@ -42,10 +42,16 @@ def _item(p: Proposal, document_source: str) -> list[str]:
         if pl.get("note"):
             lines += ["Note:", *note_text(pl["note"]).splitlines()]
         lines.append("")
-    lines += [f"Citation: {document_source}, {citation_page(s)}" for s in p.sources]
+    if p.operation == "add_source_citation":
+        lines.append(f"Citation: {p.payload['source']}, {p.payload.get('page') or ''}".rstrip(", "))
+    else:
+        lines += [f"Citation: {document_source}, {citation_page(s)}" for s in p.sources]
     lines.append("Why: " + " ".join(p.rationale.split()))
     if p.conflict is not None:
         lines += [f"Existing: {p.conflict.existing}", f"Decision: {p.conflict.decision}"]
+        if p.conflict.decision == "replace":
+            old = note_text(superseded_text(p.operation, p.payload)).splitlines()
+            lines += [f"Old event note: {old[0]}", *old[1:]]
     return lines + [""]
 
 

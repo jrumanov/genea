@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from genea.analysis.models import Proposal
-from genea.analysis.sourcenote import event_description, same_note
+from genea.analysis.sourcenote import event_description, note_text, same_note
 from genea.gramps.client import GrampsClient
 from genea.gramps.dates import same_date, to_gramps_date
 from genea.ingest.gedcom.dates import MONTHS
@@ -201,7 +201,7 @@ class Resolver:
             target.place_handle = self.place_handle(place, creatable=p.operation == "add_event")
             if target.place_handle is None:
                 target.new_place = place
-        if p.operation in ("add_event", "update_event", "add_person", "add_note"):
+        if p.operation in ("add_event", "update_event", "add_person", "add_note", "link_child"):
             target.document_source = self.document_source_handle()
         getattr(self, f"_{p.operation}")(p, target, new_people)
         if p.conflict is not None and p.conflict.decision == "replace":
@@ -255,7 +255,7 @@ class Resolver:
 
     def _add_note(self, p: Proposal, target: Target, new_people: dict[str, str]) -> None:
         key, kind, owner, etag = self._owner(p.payload)
-        if self._has_note(owner, p.payload["text"]):
+        if self._has_note(owner, note_text(p.payload["text"], p.payload.get("kind"))):
             raise Stale(f"already in Gramps: a note on {p.payload.get('person_id') or p.payload['family_id']} "
                         "with this text")
         target.reads[key] = (kind, owner, etag)

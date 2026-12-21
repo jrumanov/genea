@@ -63,8 +63,9 @@ Which `SOUR` a document-based fact cites (user chose 1, 2026-12-21):
 - `add_event`, `update_event`, `add_person`, `link_child`: unchanged, except the trailing `Source:` text line is no
   longer put into the event description or note. Each source of the proposal becomes a citation (source `Genea`, `PAGE`
   = the document) on the created or updated event, person or family. A citation with the same source and `PAGE` that
-  the owner already has is not added twice.
-- `add_source_citation`: as today, but the source defaults to `Genea`; an explicit other source still works.
+  the owner already has is not added twice. `add_person` puts the citation on the new person only, not on its Birth
+  event.
+- `add_source_citation`: as today; it keeps requiring an explicit `source` (the `Genea` default is not built).
 - `add_note` has a `kind` in its payload: `todo` or `note` (default `note`).
   - `todo`: only when genea is unsure or something is ambiguous (unverified parentage, a year the register does not
     give). Written as `TODO: <text>` on the person (or family).

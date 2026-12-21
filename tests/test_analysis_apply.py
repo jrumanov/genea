@@ -492,7 +492,7 @@ def test_snapshot_only(ctx, fake, run, prs, repo):
     fake.add("people", {"handle": "hnew", "gramps_id": "I99", "profile": {}})
     assert snapshot_only(ctx, GED, fake.transport, run).endswith(PR_URL)
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] Snapshot {snapshot._today()} from Gramps Web"
-    assert "no genea writes" in _body(prs)
+    assert "changes not yet in main" in _body(prs)
     assert git(repo, "log", "--format=%s", "-1", f"genea/{snapshot._today()}-snapshot").strip().endswith(
         "from Gramps Web")
     git(repo, "merge", f"genea/{snapshot._today()}-snapshot")
@@ -637,7 +637,7 @@ def test_apply_refuses_when_gramps_differs_from_main(ctx, fake, run, prs):
     fake.exports.extra = {"I6": "0 @I6@ INDI\n1 NAME Peter /Bielik/ edited"}
     fake.exports.extra_from = 1  # a user edit in Gramps Web that main does not have
     plan = prepare(ctx, name, run=run)
-    with pytest.raises(ToolError, match=f"Nothing was written.*not in main.*genea snapshot {GED}"):
+    with pytest.raises(ToolError, match=f"Nothing was written.*not in main.*open, merge it.*genea snapshot {GED}.*git pull.*try again"):
         apply_analysis(ctx, plan, fake.transport, run)
     assert _no_writes(fake) == [] and prs == []
     assert _proposal(ctx, name, "p-1").status == "active"
@@ -699,7 +699,7 @@ def test_undo_refuses_when_gramps_differs_from_main(ctx, fake, run, prs):
     _apply(ctx, name, fake, run)  # the PR is not merged: main lacks the write
     start = len(fake.requests)
     prs.clear()
-    with pytest.raises(ToolError, match=f"Nothing was undone.*not in main.*genea snapshot {GED}"):
+    with pytest.raises(ToolError, match=f"Nothing was undone.*not in main.*open, merge it.*genea snapshot {GED}.*git pull.*try again"):
         undo_proposal(ctx, name, pid, fake.transport, run)
     assert _no_writes_since(fake, start) == [] and prs == []
     assert not [r for r in fake.requests[start:] if "undo" in r[1]]
@@ -745,3 +745,22 @@ def test_link_to_a_person_written_in_an_earlier_run_has_a_clean_check(ctx, fake,
     assert result.written == [link]
     assert "Check: every changed record is explained by a proposal." in _body(prs)
     assert "Changed but not written" not in result.message
+
+
+def test_failed_proposal_owner_is_not_listed_as_unexpected(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    failing = _update(ctx, name, "@I3@", "2 JAN 1878")
+    ok = _update(ctx, name, "@I4@", "2 JUN 1878")
+    fake.fail_on[("PUT", "/api/events/")] = 500
+    fake.exports.extra = {"I3": "0 @I3@ INDI\n1 NAME x\n1 CHAN\n2 DATE 1 JAN 2027"}  # the cleanup's new CHAN date
+    result = _apply(ctx, name, fake, run)
+    assert failing in result.failed and result.written == [ok]
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+
+
+def test_snapshot_pr_body_is_neutral(ctx, fake, run, prs):
+    fake.exports.extra = {"I6": "0 @I6@ INDI\n1 NAME Peter /Bielik/ edited"}
+    fake.exports.extra_from = 1
+    snapshot_only(ctx, GED, fake.transport, run)
+    assert "The tree as it is in Gramps Web, changes not yet in main." in _body(prs)
+    assert "no genea writes" not in _body(prs)

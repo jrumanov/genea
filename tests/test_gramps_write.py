@@ -120,6 +120,26 @@ def test_link_child_sets_both_sides(client, fake, log):
     assert fake.objects["people"]["i2"]["parent_family_list"] == ["f1"]
 
 
+def test_link_child_cites_the_family_once_per_source(client, fake, log):
+    p = link()
+    p.sources = [SourceRef(file="docs/a.pdf"), SourceRef(file="docs/b.pdf")]
+    write(client, p, log)
+    cites = fake.objects["families"]["f1"]["citation_list"]
+    assert len(cites) == 2
+    assert {fake.objects["citations"][h]["source_handle"] for h in cites} == {"sg"}
+    assert fake.objects["families"]["f1"]["child_ref_list"] == [{"_class": "ChildRef", "ref": "i2"}]
+
+
+def test_link_child_citation_is_not_duplicated_on_rerun(client, fake, log):
+    p = link()
+    p.sources = [SourceRef(file="docs/a.pdf")]
+    write(client, p, log)
+    fake.objects["families"]["f1"]["child_ref_list"] = []
+    fake.objects["people"]["i2"]["parent_family_list"] = []
+    write(client, p, log)
+    assert len(fake.objects["families"]["f1"]["citation_list"]) == 1
+
+
 def test_add_note_and_citation(client, fake, log):
     p = proposal("add_note", {"person_id": f"{GED}#@I1@", "text": "hello"})
     p.sources = [SourceRef(file="docs/a.pdf")]

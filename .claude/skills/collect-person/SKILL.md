@@ -46,8 +46,7 @@ Check every fact against `get_person` and `timeline` before proposing it.
 
 Cite every proposal with the sources the tools returned, like `[docs/matrika.pdf p.3]`, and give a rationale
 that says what the document says. Evidence becomes a `Genea` citation that genea adds.
-The document goes in PAGE. Do not write a
-`Source:` line yourself.
+The document goes in PAGE. Do not write a `Source:` line yourself.
 
 ## 4. Map
 
@@ -62,8 +61,7 @@ The document goes in PAGE. Do not write a
 
 All text written to Gramps (notes, descriptions) is Slovak.
 Dates in GEDCOM form (`12 MAR 1880`, `ABT 1855`). A place genea does not know yet is created in Gramps.
-Use
-the town name as the documents write it, one spelling throughout.
+Use the town name as the documents write it, one spelling throughout.
 
 ## 5. Other people
 

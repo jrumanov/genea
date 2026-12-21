@@ -181,8 +181,9 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
         except GrampsError as exc:
             raise ToolError(f"Nothing was written to Gramps Web: the export failed: {exc}") from exc
         if not matches_main(plan.repo, plan.ged_rel, current):
-            raise ToolError(f"Nothing was written to Gramps Web: Gramps Web has changes that are not in main: run "
-                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`, then apply again.")
+            raise ToolError(f"Nothing was written to Gramps Web: Gramps Web has changes that are not in main. "
+                            f"If a genea or snapshot PR for this tree is open, merge it and `git pull`; otherwise run "
+                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`; then try again.")
         resolver = Resolver(client, ctx.kb.settings.gramps_document_source)
         log = WriteLog(store.analysis_dir(ctx.kb, analysis.name) / "writes.jsonl")
         try:
@@ -204,12 +205,14 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
                 after = _exports(ctx, client)
                 ged_path = plan.repo / plan.ged_rel
                 on_main = ged_path.read_bytes() if ged_path.exists() else None
-                check = check_text(on_main or b"", after.ged, written, analysis.proposals)
+                check = check_text(on_main or b"", after.ged, [*written, *(x for x in plan.proposals if x.id in failed)],
+                                  analysis.proposals)
                 pr = open_pr(plan.repo, plan.ged_rel, analysis.name,
                              Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
                              _body(analysis, written, stale, failed) + "\n\n" + check, title, run)
             except (GrampsError, SnapshotError) as exc:
-                note = f" The changes are in Gramps Web, but the snapshot PR failed: {exc}"
+                note = (f" The changes are in Gramps Web, but the snapshot PR failed: {exc}. "
+                        f"Run `genea snapshot {analysis.ged_file}` for the PR.")
             else:
                 for p in written:
                     p.written.pr = pr
@@ -259,8 +262,9 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
         except GrampsError as exc:
             raise ToolError(f"Nothing was undone: the export failed: {exc}") from exc
         if not matches_main(repo, ged_rel, current):
-            raise ToolError(f"Nothing was undone: Gramps Web has changes that are not in main: run "
-                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`, then undo again.")
+            raise ToolError(f"Nothing was undone: Gramps Web has changes that are not in main. "
+                            f"If a genea or snapshot PR for this tree is open, merge it and `git pull`; otherwise run "
+                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`; then try again.")
         # the records the proposal wrote; none is "created" here, since a vanished record is expected after an undo
         explained = p.model_copy(update={"written": WriteRecord(
             at=p.written.at, objects=[o.model_copy(update={"created": False}) for o in p.written.objects])})
@@ -297,7 +301,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
                              body + "\n\n" + check,
                              _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
             except (GrampsError, SnapshotError) as exc:
-                note = f" The snapshot PR failed: {exc}"
+                note = f" The snapshot PR failed: {exc}. Run `genea snapshot {analysis.ged_file}` for the PR."
     write_report(ctx, analysis)
     if failed:
         message = f"{proposal_id} stays written: {failed[p.id]}."
@@ -310,7 +314,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
 
 def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTransport | None = None,
                   run: Runner = default_runner) -> str:
-    """Open a snapshot PR of the Gramps Web tree as it is; it holds no genea writes."""
+    """Open a snapshot PR of the Gramps Web tree as it is; as it is; changes not yet in main."""
     repo, ged_rel = _repo(ctx, ged_file, run)
     with _client(ctx, ged_file, transport) as client:
         try:
@@ -320,7 +324,7 @@ def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTranspor
     if matches_main(repo, ged_rel, now):
         return "Gramps Web matches main; no snapshot PR was opened."
     today = date.today().isoformat()
-    body = "A snapshot of the tree as it is in Gramps Web. It holds no genea writes."
+    body = "The tree as it is in Gramps Web, changes not yet in main."
     try:
         url = open_pr(repo, ged_rel, "snapshot", now, body,
                       _title(ged_rel, f"Snapshot {today} from Gramps Web"), run)

@@ -68,7 +68,7 @@ def same_tree(a: bytes, b: bytes) -> bool:
     """Equal after dropping the 0 HEAD record (it carries export dates).
 
     Lines are compared as raw bytes, so a line-ending-only or trailing-newline difference
-    counts as a difference: the before commit is made and the diff stays honest.
+    counts as a difference, so the diff stays honest.
     """
 
     def records(data: bytes) -> list[bytes]:

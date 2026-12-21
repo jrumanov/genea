@@ -33,7 +33,8 @@ def same_note(a: str, b: str) -> bool:
 
 def citation_page(ref: SourceRef) -> str:
     """The citation text without its outer brackets."""
-    return ref.cite().strip("[]")
+    c = ref.cite()
+    return c[1:-1] if c.startswith("[") and c.endswith("]") else c
 
 
 def event_description(payload: dict) -> str | None:

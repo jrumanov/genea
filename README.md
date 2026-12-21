@@ -214,7 +214,7 @@ export. Notes without links keep the lines Gramps wrote. (The `.gramps` XML itse
 
 Ask Claude (in a session with the genea MCP server and the `collect-person` skill) to "collect everything about
 <person or family> into Gramps". Claude reads every document that names them, compares each fact with the tree
-and proposes only what is missing: events (with a note of the document's wording), residences (`Address: ...`,
+and proposes only what is missing: events (with a note of the document's wording), residences (`Adresa: ...`,
 dated when known), and notes. A fact that differs from the tree is proposed as a conflict. Facts about other people
 become one `Leads:` note on the chosen person. Nothing is written yet.
 
