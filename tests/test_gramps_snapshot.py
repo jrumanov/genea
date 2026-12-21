@@ -102,6 +102,27 @@ def test_keep_main_head_without_head_in_main():
     assert keep_main_head(main, new) == new
 
 
+def test_committed_head_equals_main_head(repo, run):
+    head = b"0 HEAD\r\n1 SOUR main\r\n1 DATE 1 JAN 2026\r\n2 TIME 10:00:00\r\n1 FILE main.ged\r\n"
+    main = head + b"0 @I1@ INDI\r\n1 NAME Anna\r\n0 TRLR\r\n"
+    (repo / "latest.ged").write_bytes(main)
+    git(repo, "commit", "-aqm", "main head")
+    git(repo, "push", "origin", "main")
+    after = (b"0 HEAD\n1 SOUR new\n1 DATE 5 MAR 2026\n2 TIME 23:59:59\n1 FILE new.ged\n"
+             b"0 @I1@ INDI\n1 NAME Changed\n0 TRLR\n")
+    go(repo, run, Exports(keep_main_head(main, after), None))
+    out = subprocess.run(["git", "show", f"{BRANCH}:latest.ged"], cwd=repo, capture_output=True, check=True).stdout
+    assert out[:out.index(b"0 @I1@")] == head.replace(b"\r\n", b"\n")
+    assert out[out.index(b"0 @I1@"):] == after[after.index(b"0 @I1@"):]
+    assert len(git(repo, "log", "--format=%s", f"main..{BRANCH}").splitlines()) == 1
+
+
+def test_keep_main_head_lf_main_crlf_export():
+    main = b"0 HEAD\n1 SOUR main\n0 @I1@ INDI\n0 TRLR\n"
+    new = b"0 HEAD\r\n1 SOUR new\r\n0 @I1@ INDI\r\n1 NAME New\r\n0 TRLR\r\n"
+    assert keep_main_head(main, new) == b"0 HEAD\r\n1 SOUR main\r\n0 @I1@ INDI\r\n1 NAME New\r\n0 TRLR\r\n"
+
+
 def test_matches_main_true_when_only_head_differs(repo):
     assert matches_main(repo, Path("latest.ged"), Exports(ged("two").replace(b"\r\n", b"\n"), None))
 
