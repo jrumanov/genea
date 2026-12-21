@@ -115,7 +115,7 @@ def build_agent(model) -> Agent[ToolContext, str]:
         or add_keywords / remove_keywords with payload {"keywords": [...]}.
         gedcom (target_path = the .ged file): add_event {person_id, type, date?, place?},
         update_event {person_id, line, date?, place?}, add_note {person_id, text},
-        add_source_citation {person_id, source, page?, event_type?}, link_child {family_id, child_id},
+        add_source_citation {person_id or family_id, source, page?, event_type?} (a family needs event_type: MARR etc.), link_child {family_id, child_id},
         add_person {given, surname, sex?, birth_date?, birth_place?}.
         Always give a rationale and the sources that support the change."""
         return _call(ctx, curate.propose_change, target_kind, target_path, operation, payload,

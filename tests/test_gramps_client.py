@@ -71,6 +71,16 @@ def test_put_412_is_conflict(client, fake):
         client.update("events", h, obj, etag)
 
 
+def test_put_works_when_the_server_adds_gzip_to_the_etag(client, fake):
+    fake.etag_suffix = ":gzip"
+    h = fake.add("events", {"description": "orig"})
+    obj, etag = client.get("events", h)
+    assert not etag.endswith(":gzip")
+    obj["description"] = "new"
+    client.update("events", h, obj, etag)
+    assert fake.objects["events"][h]["description"] == "new"
+
+
 def test_update_and_delete(client, fake):
     h = fake.add("events", {"description": "orig"})
     obj, etag = client.get("events", h)

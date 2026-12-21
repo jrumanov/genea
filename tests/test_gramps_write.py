@@ -154,6 +154,16 @@ def test_add_note_and_citation(client, fake, log):
     assert fake.objects["events"]["e1"]["citation_list"] == [citation["handle"]]
 
 
+def test_citation_on_family_event(client, fake, log):
+    fake.add("events", {"handle": "em", "gramps_id": "E9", "type": "Marriage", "date": to_gramps_date("1900"),
+                        "place": "pl1", "description": "", "citation_list": []})
+    fake.objects["families"]["f1"]["event_ref_list"] = [{"ref": "em"}]
+    write(client, proposal("add_source_citation", {"family_id": f"{GED}#@F1@", "source": "S0", "page": "s. 2",
+                                                   "event_type": "MARR"}), log)
+    citation = next(c for c in fake.objects["citations"].values() if c["source_handle"] == "s1")
+    assert citation["page"] == "s. 2"
+    assert fake.objects["events"]["em"]["citation_list"] == [citation["handle"]]
+
 def test_412_marks_stale_and_cleans_up(client, fake, log):
     fake.fail_on[("PUT", "/api/people/")] = 412
     with pytest.raises(Conflict, match=r"\(cleaned up\)"):

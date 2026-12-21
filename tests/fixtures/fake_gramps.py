@@ -31,6 +31,7 @@ class FakeGramps:
         self.html_on: set[tuple[str, str]] = set()  # (method, path prefix) -> 200 with an HTML body
         self.empty_post_response = False  # POST answers 201 with []
         self.version = "3.22.0"
+        self.etag_suffix = ""  # ":gzip" like a compressing server adds to the ETag of a GET
         self.permissions = ["ViewPrivate", "AddObject", "EditObject", "DeleteObject"]
         self.objects: dict[str, dict[str, dict]] = {k: {} for k in KINDS}
         self.history: list[dict] = []
@@ -133,7 +134,7 @@ class FakeGramps:
         if current is None:
             return self._json(404, {"error": {"message": "Object not found"}})
         if request.method == "GET":
-            return self._json(200, current, {"ETag": f'"{etag_of(current)}"'})
+            return self._json(200, current, {"ETag": f'"{etag_of(current)}{self.etag_suffix}"'})
         if request.method == "PUT":
             if request.headers.get("if-match", "").strip('"') != etag_of(current):
                 return self._json(412, {"error": {"message": "Precondition failed"}})

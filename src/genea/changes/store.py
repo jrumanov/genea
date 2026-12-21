@@ -32,7 +32,7 @@ GEDCOM_REQUIRED = {
     "add_event": ("type",),  # plus person_id or family_id, checked by the analysis
     "update_event": ("person_id", "line"),
     "add_note": ("text",),
-    "add_source_citation": ("person_id", "source"),
+    "add_source_citation": ("source",),  # plus person_id, or family_id with event_type, checked by the analysis
     "link_child": ("family_id", "child_id"),
     "add_person": ("given", "surname"),
 }

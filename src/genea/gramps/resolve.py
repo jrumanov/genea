@@ -262,14 +262,15 @@ class Resolver:
 
     def _add_source_citation(self, p: Proposal, target: Target, new_people: dict[str, str]) -> None:
         target.source_handle = self.source_handle(p.payload["source"])
-        person, etag = self._read("people", p.payload["person_id"])
+        _, kind, owner, etag = self._owner(p.payload)  # a family event (MARR) is stored on the family
+        ref = p.payload.get("person_id") or p.payload["family_id"]
         tag = p.payload.get("event_type")
         if not tag:
-            target.reads["owner"] = ("people", person, etag)
+            target.reads["owner"] = (kind, owner, etag)
             return
-        events = self._events(person, _gramps_type(tag))
+        events = self._events(owner, _gramps_type(tag))
         if len(events) != 1:
-            raise Stale(f"Gramps has {len(events)} {_type_name(tag)} events for {p.payload['person_id']}, "
+            raise Stale(f"Gramps has {len(events)} {_type_name(tag)} events for {ref}, "
                         f"the proposal expects exactly one")
         event, event_etag = events[0]
         target.reads["owner"] = ("events", event, event_etag)

@@ -163,7 +163,8 @@ def _check_ids(ctx: ToolContext, analysis: Analysis, operation: str, payload: di
             raise ToolError(f"{key} must be one line of text.")
         if len(value) > CONC_LIMIT:
             raise ToolError(f"{key} is longer than {CONC_LIMIT} characters.")
-    if operation in ("add_event", "add_note") and bool(payload.get("person_id")) == bool(payload.get("family_id")):
+    if operation in ("add_event", "add_note", "add_source_citation") and (
+            bool(payload.get("person_id")) == bool(payload.get("family_id"))):
         raise ToolError("Give exactly one of person_id or family_id.")
     ged = analysis.ged_file
     for key in ("person_id", "child_id"):
@@ -185,6 +186,10 @@ def _check_ids(ctx: ToolContext, analysis: Analysis, operation: str, payload: di
         if file != ged:
             raise ToolError(f"{payload['family_id']} is not in {ged}, the tree of this analysis.")
         payload["family_id"] = person_id(file, xref)
+    if operation == "add_source_citation" and payload.get("family_id"):
+        if payload.get("event_type") not in FAMILY_WRITE_TAGS:
+            raise ToolError("A citation on a family needs event_type, one of "
+                            f"{', '.join(sorted(FAMILY_WRITE_TAGS))}: the event is stored on the family, not on the person.")
     if operation == "add_event" and payload.get("family_id") and payload["type"] not in FAMILY_WRITE_TAGS:
         raise ToolError(f"{payload['type']!r} is not a family event tag; use one of "
                         f"{', '.join(sorted(FAMILY_WRITE_TAGS))}.")
