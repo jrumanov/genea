@@ -109,6 +109,39 @@ def same_xml(a: bytes, b: bytes) -> bool:
     return plain(a) == plain(b)
 
 
+def keep_main_head(main: bytes, new: bytes) -> bytes:
+    """`new` with its 0 HEAD record replaced by main's, in the line ending `new` uses.
+
+    Everything outside the HEAD record stays byte-identical; `new` is returned as it is when main has none.
+    """
+
+    def split(data: bytes) -> tuple[list[bytes], list[bytes], list[bytes]] | None:
+        lines = data.splitlines(keepends=True)
+        start = next((i for i, x in enumerate(lines) if x.strip() == b"0 HEAD"), None)
+        if start is None:
+            return None
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith(b"0 ")), len(lines))
+        return lines[:start], lines[start:end], lines[end:]
+
+    old, fresh = split(main), split(new)
+    if old is None or fresh is None:
+        return new
+    eol = b"\r\n" if b"\r\n" in new else b"\n"
+    head = [x.rstrip(b"\r\n") + eol for x in old[1]]
+    return b"".join(fresh[0] + head + fresh[2])
+
+
+def matches_main(repo: Path, ged_rel: Path, now: Exports) -> bool:
+    """Whether the Gramps Web export holds the tree main already has (HEAD record, line endings and gzip dates aside)."""
+    ged_path = repo / ged_rel
+    if not ged_path.exists() or not same_tree_any_eol(now.ged, ged_path.read_bytes()):
+        return False
+    if now.xml is None:
+        return True
+    xml_path = repo / ged_rel.with_suffix(".gramps")
+    return xml_path.exists() and same_xml(xml_path.read_bytes(), now.xml)
+
+
 def _today() -> str:
     return date.today().isoformat()
 
@@ -137,7 +170,6 @@ def open_pr(
     repo: Path,
     ged_rel: Path,
     analysis: str,
-    before: Exports,
     after: Exports,
     body: str,
     title: str,
@@ -149,16 +181,9 @@ def open_pr(
     while _taken(run, repo, branch):
         n += 1
         branch = f"{base}-{n}"
-    # main is checked out and clean, so its file is the work tree file (read as bytes)
-    on_main = (repo / ged_rel).read_bytes() if (repo / ged_rel).exists() else None
     _ok(run, ["git", "checkout", "-b", branch], repo)
     written: list[str] = []
     try:
-        before_line = "The Gramps Web export before genea matched main, so there is no before commit."
-        if on_main is None or not same_tree(before.ged, on_main):
-            _write(repo, ged_rel, before, written)
-            _commit(run, repo, f"Snapshot {today} before genea")
-            before_line = "The first commit holds the Gramps Web state before genea (edits made there since the last export)."
         _write(repo, ged_rel, after, written)
         _commit(run, repo, title)
         _ok(run, ["git", "push", "-u", "origin", branch], repo)
@@ -166,7 +191,7 @@ def open_pr(
             run,
             [
                 "gh", "pr", "create", "--base", "main", "--head", branch,
-                "--title", title, "--body", f"{body}\n\n{before_line}",
+                "--title", title, "--body", body,
             ],
             repo,
         )

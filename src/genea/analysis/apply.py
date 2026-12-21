@@ -24,7 +24,7 @@ from genea.gramps.credentials import CredentialsMissing
 from genea.gramps.note_links import link_notes
 from genea.gramps.resolve import Resolver, Stale
 from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, default_runner, open_pr, open_review,
-                                   push_snapshots, read_from_branch, repo_of, same_tree, same_tree_any_eol, same_xml)
+                                   keep_main_head, matches_main, push_snapshots, read_from_branch, repo_of)
 from genea.gramps.write import SINGULAR, WriteLog, write_proposal
 from genea.tools.base import ToolContext, ToolError
 
@@ -220,7 +220,10 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
                     push_snapshots(plan.repo, plan.ged_rel, analysis.review.branch, before, after, title, run)
                     pr = analysis.review.pr
                 else:
-                    pr = open_pr(plan.repo, plan.ged_rel, analysis.name, before, after,
+                    ged_path = plan.repo / plan.ged_rel
+                    on_main = ged_path.read_bytes() if ged_path.exists() else None
+                    pr = open_pr(plan.repo, plan.ged_rel, analysis.name,
+                                 Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
                                  _body(analysis, written, stale, failed), title, run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The changes are in Gramps Web, but the snapshot PR failed: {exc}"
@@ -347,8 +350,11 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
             if failed:
                 body += f"\n\nNot undone: {failed[p.id]}."
             try:
-                pr = open_pr(repo, ged_rel, name, before, _exports(ctx, client), body,
-                             _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
+                after = _exports(ctx, client)
+                ged_path = repo / ged_rel
+                on_main = ged_path.read_bytes() if ged_path.exists() else None
+                pr = open_pr(repo, ged_rel, name, Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
+                             body, _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The snapshot PR failed: {exc}"
     write_report(ctx, analysis)
@@ -370,16 +376,12 @@ def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTranspor
             now = _exports(ctx, client)
         except GrampsError as exc:
             raise ToolError(f"The export failed: {exc}") from exc
-    on_main = (repo / ged_rel).read_bytes() if (repo / ged_rel).exists() else None
-    xml_path = repo / ged_rel.with_suffix(".gramps")
-    xml_same = now.xml is None or (xml_path.exists() and same_xml(xml_path.read_bytes(), now.xml))
-    if on_main is not None and same_tree_any_eol(now.ged, on_main) and xml_same:
+    if matches_main(repo, ged_rel, now):
         return "Gramps Web matches main; no snapshot PR was opened."
     today = date.today().isoformat()
     body = "A snapshot of the tree as it is in Gramps Web. It holds no genea writes."
-    # `before` is main itself, so open_pr makes only the one snapshot commit
     try:
-        url = open_pr(repo, ged_rel, "snapshot", Exports(ged=on_main or b"", xml=None), now, body,
+        url = open_pr(repo, ged_rel, "snapshot", now, body,
                       _title(ged_rel, f"Snapshot {today} from Gramps Web"), run)
     except SnapshotError as exc:
         raise ToolError(str(exc)) from exc
