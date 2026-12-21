@@ -16,6 +16,7 @@ from genea.gramps.credentials import get_password
 
 MIN_API_VERSION = (3, 22, 0)
 PAGE_SIZE = 500
+ENCODING_SUFFIXES = (":gzip", ":br", ":zstd", ":deflate")  # a compressing server adds one to the ETag of a GET
 TIMEOUT = 30.0
 PROBE_TIMEOUT = 3.0  # seconds to wait for a URL to answer before the next one is tried
 log = logging.getLogger(__name__)
@@ -58,6 +59,19 @@ def _claims(token: str) -> dict:
 
 def _version(text: str) -> tuple[int, ...]:
     return tuple(int(p) for p in text.split(".")[:3] if p.isdigit())
+
+
+def _plain_etag(header: str) -> str:
+    """The ETag of the object itself. A compressed response (flask-compress) carries `"<hash>:gzip"`, but the server
+    checks If-Match against `<hash>`, so sending the suffix back makes every PUT fail with 412."""
+    etag = header.strip()
+    if etag.startswith("W/"):
+        etag = etag[2:]
+    etag = etag.strip('"')
+    for suffix in ENCODING_SUFFIXES:
+        if etag.endswith(suffix):
+            return etag[: -len(suffix)]
+    return etag
 
 
 class GrampsClient:
@@ -165,7 +179,7 @@ class GrampsClient:
 
     def get(self, kind: str, handle: str) -> tuple[dict, str]:
         resp = self._call("GET", f"/api/{kind}/{handle}")
-        return self._json(resp, "GET", f"/api/{kind}/{handle}"), resp.headers.get("ETag", "").strip('"')
+        return self._json(resp, "GET", f"/api/{kind}/{handle}"), _plain_etag(resp.headers.get("ETag", ""))
 
     def find_by_gramps_id(self, kind: str, gramps_id: str) -> dict | None:
         rows = self._call_json("GET", f"/api/{kind}/", params={"gramps_id": gramps_id})

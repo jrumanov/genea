@@ -130,6 +130,24 @@ def test_source_citation_needs_one_event(resolver):
         resolver.resolve(p, {})
 
 
+def _marriage(fake):
+    fake.add("events", {"handle": "em", "gramps_id": "E9", "type": "Marriage", "date": to_gramps_date("1900"),
+                        "place": "pl1", "description": ""})
+    fake.objects["families"]["f1"]["event_ref_list"] = [{"ref": "em"}]
+
+
+def test_source_citation_on_family_event(resolver, fake):
+    _marriage(fake)
+    p = proposal("add_source_citation", {"family_id": f"{GED}#@F1@", "source": "Matrika Brno", "event_type": "MARR"})
+    t = resolver.resolve(p, {})
+    assert t.reads["owner"][0] == "events" and t.reads["owner"][1]["handle"] == "em"
+
+
+def test_source_citation_on_family_without_the_event_is_stale(resolver):
+    p = proposal("add_source_citation", {"family_id": f"{GED}#@F1@", "source": "S0", "event_type": "MARR"})
+    with pytest.raises(Stale, match="F1|exactly one"):
+        resolver.resolve(p, {})
+
 def test_link_child_already_linked_is_stale(resolver):
     p = proposal("link_child", {"family_id": f"{GED}#@F1@", "child_id": f"{GED}#@I1@"})
     with pytest.raises(Stale, match="already a child"):

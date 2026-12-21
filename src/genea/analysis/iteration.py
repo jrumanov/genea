@@ -141,14 +141,15 @@ class _Builder:
         self.editor.insert_after(self.editor.subtree_end(rec), lines)
 
     def add_source_citation(self, p: Proposal) -> None:
-        rec = self.record(p.payload["person_id"])
+        rec = self.record(p.payload.get("person_id") or p.payload["family_id"])
         owner, level = rec, 1
         event_type = p.payload.get("event_type")
         if event_type:
             end = self.editor.subtree_end(rec)
             events = [i for i in range(rec + 1, end + 1) if self.lines[i].level == 1 and self.lines[i].tag == event_type]
             if len(events) != 1:
-                raise Stale(f"the person has {len(events)} {event_type} events, not exactly one")
+                raise Stale(f"the {'family' if p.payload.get('family_id') else 'person'} has {len(events)} {event_type} events, "
+                            "not exactly one")
             owner, level = events[0], 2
         lines = text_lines(level, "SOUR", p.payload["source"])
         if p.payload.get("page"):

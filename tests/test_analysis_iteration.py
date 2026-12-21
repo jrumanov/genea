@@ -329,6 +329,23 @@ def test_iteration_family_marriage(actx, analysis_kb):
     assert chr(10).join(expected) in text
 
 
+def test_iteration_citation_on_family_event(actx, analysis_kb):
+    name = _family(actx)
+    with pytest.raises(ToolError, match="exactly one of person_id or family_id"):
+        api.propose(actx, name, "add_source_citation",
+                    {"person_id": "tree.ged#@I1@", "family_id": "tree.ged#@F1@", "source": "Matrika",
+                     "event_type": "MARR"}, CITE, "why")
+    with pytest.raises(ToolError, match="needs event_type"):
+        api.propose(actx, name, "add_source_citation", {"family_id": "tree.ged#@F1@", "source": "Matrika"},
+                    CITE, "why")
+    api.propose(actx, name, "add_source_citation", {"family_id": "tree.ged#@F1@", "source": "Matrika Brno",
+                                                    "page": "s. 4", "event_type": "MARR"}, CITE, "why")
+    result = api.build_iteration(actx, name)
+    assert result.applied == ["p-1"] and result.stale == []
+    text = (analysis_kb.root / result.iteration).read_text(encoding="utf-8")
+    assert "1 MARR\n2 DATE 1875\n2 SOUR Matrika Brno\n3 PAGE s. 4\n2 NOTE GENEA v1" in text
+
+
 def test_iteration_resi_description(actx, analysis_kb):
     name = _family(actx)
     api.propose(actx, name, "add_event", {"person_id": "tree.ged#@I3@", "type": "RESI", "date": "1900",

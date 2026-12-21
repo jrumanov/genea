@@ -25,7 +25,7 @@ def describe_operation(op: str, p: dict) -> str:
     if op == "add_source_citation":
         page = f", page {p['page']}" if p.get("page") else ""
         where = f" ({p['event_type']})" if p.get("event_type") else ""
-        return f"Cite source '{p['source']}'{page} on {p['person_id']}{where}"
+        return f"Cite source '{p['source']}'{page} on {p.get('person_id') or p.get('family_id')}{where}"
     if op == "link_child":
         return f"Add {p['child_id']} as a child of family {p['family_id']}"
     details = ", ".join(f"{k} {p[k]}" for k in ("sex", "birth_date", "birth_place") if p.get(k))
