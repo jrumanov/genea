@@ -16,8 +16,9 @@ import httpx
 
 from genea.analysis import store
 from genea.analysis.api import tree_hash, write_report
-from genea.analysis.models import Analysis, Proposal
+from genea.analysis.models import Analysis, Proposal, WriteRecord
 from genea.changes.export import describe_operation
+from genea.gramps.check import check_text
 from genea.gramps.client import Conflict, GrampsClient, GrampsError, open_client, tree_for
 from genea.gramps.credentials import CredentialsMissing
 from genea.gramps.note_links import link_notes
@@ -27,7 +28,6 @@ from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, d
 from genea.gramps.write import SINGULAR, WriteLog, write_proposal
 from genea.tools.base import ToolContext, ToolError
 
-_MARKER = re.compile(r"GENEA v\d+ \S+ (p-\d+) \(")
 _GRAMPS_ID = re.compile(r"^[PS]\d+$")  # a place or source named by Gramps id, which the index does not hold
 
 
@@ -35,7 +35,6 @@ _GRAMPS_ID = re.compile(r"^[PS]\d+$")  # a place or source named by Gramps id, w
 class Plan:
     analysis: Analysis
     proposals: list[Proposal]
-    diff_hunks: dict[str, str]  # proposal id -> its hunks of v<version>.diff
     repo: Path
     ged_rel: Path  # the .ged relative to repo
 
@@ -51,21 +50,6 @@ class ApplyResult:
 
 def _xref(ref: str) -> str:
     return ref.split("#", 1)[-1]
-
-
-def _hunks(diff: str) -> dict[str, str]:
-    """Split a unified diff into hunks and file each under the proposal ids its GENEA markers name."""
-    hunks: list[list[str]] = []
-    for line in diff.splitlines():
-        if line.startswith("@@"):
-            hunks.append([line])
-        elif hunks:
-            hunks[-1].append(line)
-    out: dict[str, list[str]] = {}
-    for hunk in hunks:
-        for pid in dict.fromkeys(m.group(1) for line in hunk for m in _MARKER.finditer(line)):
-            out.setdefault(pid, []).extend(hunk)
-    return {pid: "\n".join(lines) for pid, lines in out.items()}
 
 
 def _repo(ctx: ToolContext, ged_file: str, run: Runner) -> tuple[Path, Path]:
@@ -105,12 +89,9 @@ def _save(ctx: ToolContext, analysis: Analysis) -> None:
 def prepare(ctx: ToolContext, name: str, only: list[str] | None = None, run: Runner = default_runner) -> Plan:
     """Check every precondition of apply (spec §3.1); no Gramps request is made."""
     analysis = store.load(ctx.kb, name)
-    build = analysis.last_build
-    if build is None:
-        raise ToolError(f"{name} has no build yet; run `genea analysis build {name}` and review it first.")
-    if build.base_hash != tree_hash(ctx, analysis.ged_file):
-        raise ToolError(f"The tree changed after the last analysis build (v{build.version}); run "
-                        f"`genea analysis build {name}` again and review it first.")
+    if analysis.base_hash != tree_hash(ctx, analysis.ged_file):
+        raise ToolError(f"The tree changed after this analysis was made. Run analyze again for "
+                        f"{analysis.scope.kind} {analysis.scope.id} first.")
     active = {p.id for p in analysis.proposals if p.status == "active"}
     chosen = set(only) if only is not None else active
     unknown = [pid for pid in (only or []) if pid not in active]
@@ -121,16 +102,11 @@ def prepare(ctx: ToolContext, name: str, only: list[str] | None = None, run: Run
     if undecided:
         raise ToolError(f"{', '.join(undecided)} have an undecided conflict; decide keep, replace or both with "
                         "`genea analysis decide`.")
-    if chosen & set(build.proposals) != chosen or (only is None and set(build.proposals) != active):
-        raise ToolError(f"The proposals changed after the last analysis build (v{build.version}); run "
-                        f"`genea analysis build {name}` again and review it first.")
     if not chosen:
         raise ToolError(f"{name} has no active proposals to apply.")
     repo, ged_rel = _repo(ctx, analysis.ged_file, run)
-    diff = store.analysis_dir(ctx.kb, name) / f"v{build.version}.diff"
-    hunks = _hunks(diff.read_text(encoding="utf-8")) if diff.is_file() else {}
     proposals = [p for p in analysis.proposals if p.id in chosen]
-    return Plan(analysis=analysis, proposals=proposals, diff_hunks=hunks, repo=repo, ged_rel=ged_rel)
+    return Plan(analysis=analysis, proposals=proposals, repo=repo, ged_rel=ged_rel)
 
 
 def _created_person(p: Proposal) -> str | None:
@@ -149,6 +125,8 @@ def _body(analysis: Analysis, written: list[Proposal], stale: dict[str, str], fa
     for p in written:
         out += [f"- {p.id}: {describe_operation(p.operation, p.payload)}", f"  Why: {p.rationale}",
                 f"  Evidence: {', '.join(s.cite() for s in p.sources) or 'no sources'}"]
+        if p.written and p.written.objects:
+            out.append("  Records: " + ", ".join(_name(o.kind, o.gramps_id, o.handle) for o in p.written.objects))
     if stale or failed:
         out += ["", "Not written:"]
         out += [f"- {pid} (stale): {why}" for pid, why in stale.items()]
@@ -198,10 +176,18 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
     pr, note = None, ""
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
-            before = _exports(ctx, client)
+            current = _exports(ctx, client)
         except GrampsError as exc:
             raise ToolError(f"Nothing was written to Gramps Web: the export failed: {exc}") from exc
-        resolver, log = Resolver(client, ctx.kb.settings.gramps_document_source), WriteLog(store.analysis_dir(ctx.kb, analysis.name) / "writes.jsonl")
+        if not matches_main(plan.repo, plan.ged_rel, current):
+            raise ToolError(f"Nothing was written to Gramps Web: Gramps Web has changes that are not in main: run "
+                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`, then apply again.")
+        resolver = Resolver(client, ctx.kb.settings.gramps_document_source)
+        log = WriteLog(store.analysis_dir(ctx.kb, analysis.name) / "writes.jsonl")
+        try:
+            resolver.document_source_handle()
+        except ValueError as exc:
+            raise ToolError(f"Nothing was written to Gramps Web: {exc}") from exc
         new_people = {p.id: h for p in analysis.proposals if (h := _created_person(p))}
         try:
             _write_all(ctx, analysis, plan, client, resolver, log, new_people, written, stale, failed)
@@ -219,7 +205,8 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
                 on_main = ged_path.read_bytes() if ged_path.exists() else None
                 pr = open_pr(plan.repo, plan.ged_rel, analysis.name,
                              Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
-                             _body(analysis, written, stale, failed), title, run)
+                             _body(analysis, written, stale, failed) + "\n\n"
+                             + check_text(on_main or b"", after.ged, written), title, run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The changes are in Gramps Web, but the snapshot PR failed: {exc}"
             else:
@@ -261,9 +248,15 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
     pr, note = None, ""
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
-            before = _exports(ctx, client)
+            current = _exports(ctx, client)
         except GrampsError as exc:
             raise ToolError(f"Nothing was undone: the export failed: {exc}") from exc
+        if not matches_main(repo, ged_rel, current):
+            raise ToolError(f"Nothing was undone: Gramps Web has changes that are not in main: run "
+                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`, then undo again.")
+        # the records the proposal wrote; none is "created" here, since a vanished record is expected after an undo
+        explained = p.model_copy(update={"written": WriteRecord(
+            at=p.written.at, objects=[o.model_copy(update={"created": False}) for o in p.written.objects])})
         done: set[int] = set()
         total = len({o.transaction for o in p.written.objects})
         for obj in sorted(p.written.objects, key=lambda o: -o.transaction):  # newest first
@@ -293,7 +286,8 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
                 ged_path = repo / ged_rel
                 on_main = ged_path.read_bytes() if ged_path.exists() else None
                 pr = open_pr(repo, ged_rel, name, Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
-                             body, _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
+                             body + "\n\n" + check_text(on_main or b"", after.ged, [explained]),
+                             _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The snapshot PR failed: {exc}"
     write_report(ctx, analysis)

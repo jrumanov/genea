@@ -116,7 +116,6 @@ def review(ctx: typer.Context, name: str) -> None:
     """Write review.md with what apply would write, and print it. Nothing is written to git or Gramps Web."""
 
     def run(tools):
-        api.build_iteration(tools, name)  # apply still needs a build; Task 6 drops this
         return write_review(tools, name).read_text(encoding="utf-8")
 
     common.console.print(escape(_with_tools(ctx, run)), highlight=False)

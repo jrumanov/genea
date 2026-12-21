@@ -96,9 +96,6 @@ def _print_plan(plan: Plan) -> None:
     for p in plan.proposals:
         console.print(f"[bold]{p.id}[/bold]  {escape(describe_operation(p.operation, p.payload))}")
         console.print(f"  Evidence: {escape(', '.join(s.cite() for s in p.sources) or 'no sources')}")
-        hunk = plan.diff_hunks.get(p.id)
-        if hunk:
-            console.print(escape(hunk), highlight=False)
 
 
 def _print_result(result: ApplyResult) -> None:
@@ -117,7 +114,7 @@ def apply(ctx: typer.Context, name: str,
           proposal: list[str] | None = typer.Option(None, "--proposal", help="Only this proposal; repeatable"),
           dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written and stop"),
           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Write the active proposals of the last build to Gramps Web and open a snapshot PR."""
+    """Write the active proposals to Gramps Web and open a snapshot PR."""
     plan = _with_tools(ctx, lambda tools: prepare(tools, name, proposal or None, RUNNER))
     _print_plan(plan)
     if dry_run:
