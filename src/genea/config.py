@@ -23,6 +23,7 @@ class Settings:
     gramps_web_url: str = ""  # base URL of the Gramps Web server, e.g. https://gw.example.net
     gramps_web_urls: tuple[str, ...] = ()  # several base URLs, tried in order (LAN first, VPN last); replaces gramps_web_url
     gramps_web_trees: dict[str, str] = field(default_factory=dict)  # KB-relative GEDCOM path -> Gramps Web tree id
+    gramps_document_source: str = "Genea"  # title of the Gramps source that holds write-back citations
     gramps_web_xml_snapshot: bool = True  # save a Gramps XML export before and after each write-back
     exclude: tuple[str, ...] = ()
     exiftool: str = "exiftool"

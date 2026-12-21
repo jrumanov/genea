@@ -309,7 +309,7 @@ def test_write_resi_new_place(client, fake, log):
     [place] = [pl for pl in fake.objects["places"].values() if pl["handle"] != "pl1"]
     assert place["title"] == "Nitra" and place["name"] == {"_class": "PlaceName", "value": "Nitra"}
     [event] = [e for e in fake.objects["events"].values() if e["handle"] != "e1"]
-    assert event["place"] == place["handle"] and event["description"] == "Address: Hlavná 5, Nitra"
+    assert event["place"] == place["handle"] and event["description"] == "Adresa: Hlavná 5, Nitra"
 
 
 def test_failed_resi_deletes_the_new_place(client, fake, log):
