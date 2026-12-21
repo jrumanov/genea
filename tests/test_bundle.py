@@ -131,6 +131,16 @@ def test_render_review_source_citation_shows_what_is_written(actx, analysis):
     assert "Citation: Matrika Nitra, s. 4" in text
 
 
+def test_render_review_source_citation_keeps_the_page_as_given(actx, analysis):
+    name = analysis.name
+    api.propose(actx, name, "add_source_citation", {"person_id": ME, "source": "Matrika Nitra", "page": "s. 4,"},
+                CITE, "why")
+    api.propose(actx, name, "add_source_citation", {"person_id": ME, "source": "FamilySearch"}, CITE, "why")
+    lines = render_review(store.load(actx.kb, name)).splitlines()
+    assert "Citation: Matrika Nitra, s. 4," in lines
+    assert "Citation: FamilySearch" in lines
+
+
 def test_render_review_replace_shows_the_old_event_note(analysis):
     p = next(x for x in analysis.proposals if x.conflict is not None)
     p.conflict.decision = "replace"

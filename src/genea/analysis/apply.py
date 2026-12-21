@@ -314,7 +314,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
 
 def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTransport | None = None,
                   run: Runner = default_runner) -> str:
-    """Open a snapshot PR of the Gramps Web tree as it is; as it is; changes not yet in main."""
+    """Open a snapshot PR of the Gramps Web tree as it is: the changes in it that are not yet in main."""
     repo, ged_rel = _repo(ctx, ged_file, run)
     with _client(ctx, ged_file, transport) as client:
         try:

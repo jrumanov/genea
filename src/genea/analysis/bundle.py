@@ -43,7 +43,8 @@ def _item(p: Proposal, document_source: str) -> list[str]:
             lines += ["Note:", *note_text(pl["note"]).splitlines()]
         lines.append("")
     if p.operation == "add_source_citation":
-        lines.append(f"Citation: {p.payload['source']}, {p.payload.get('page') or ''}".rstrip(", "))
+        page = p.payload.get("page")
+        lines.append(f"Citation: {p.payload['source']}" + (f", {page}" if page else ""))
     else:
         lines += [f"Citation: {document_source}, {citation_page(s)}" for s in p.sources]
     lines.append("Why: " + " ".join(p.rationale.split()))
