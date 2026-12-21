@@ -114,7 +114,7 @@ def apply(ctx: typer.Context, name: str,
           proposal: list[str] | None = typer.Option(None, "--proposal", help="Only this proposal; repeatable"),
           dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written and stop"),
           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Write the active proposals to Gramps Web and open a snapshot PR."""
+    """Write the active proposals to Gramps Web, re-export it and open one PR with the real export."""
     plan = _with_tools(ctx, lambda tools: prepare(tools, name, proposal or None, RUNNER))
     _print_plan(plan)
     if dry_run:
@@ -133,7 +133,7 @@ def apply(ctx: typer.Context, name: str,
 @analysis_app.command()
 def undo(ctx: typer.Context, name: str, proposal_id: str,
          yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Undo a written proposal in Gramps Web (its transactions) and open a snapshot PR."""
+    """Undo a written proposal in Gramps Web (its transactions), re-export it and open one PR with the real export."""
     if not yes and not typer.confirm(f"Undo {proposal_id} of {name} in Gramps Web?"):
         common.console.print("Nothing was undone.")
         raise typer.Exit(1)

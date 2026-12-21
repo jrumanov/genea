@@ -45,7 +45,8 @@ Check every fact against `get_person` and `timeline` before proposing it.
   the user chooses keep, replace or both in the review.
 
 Cite every proposal with the sources the tools returned, like `[docs/matrika.pdf p.3]`, and give a rationale
-that says what the document says. Evidence becomes a `Genea` citation that genea adds, with the document in PAGE; do not write a
+that says what the document says. Evidence becomes a `Genea` citation that genea adds.
+The document goes in PAGE. Do not write a
 `Source:` line yourself.
 
 ## 4. Map
@@ -59,7 +60,9 @@ that says what the document says. Evidence becomes a `Genea` citation that genea
 | Family facts (marriage, divorce) | `add_event` with `family_id` (MARR, DIV, ENGA, MARB, MARS) in the family's analysis |
 | Everything else (occupation details, character, stories, illness, relations) | `add_note` with `kind`: `todo` only when unsure or ambiguous, otherwise `note` |
 
-All text written to Gramps (notes, descriptions) is Slovak. Dates in GEDCOM form (`12 MAR 1880`, `ABT 1855`). A place genea does not know yet is created in Gramps; use
+All text written to Gramps (notes, descriptions) is Slovak.
+Dates in GEDCOM form (`12 MAR 1880`, `ABT 1855`). A place genea does not know yet is created in Gramps.
+Use
 the town name as the documents write it, one spelling throughout.
 
 ## 5. Other people
@@ -80,5 +83,7 @@ Apply the user's changes with `genea analysis withdraw <name> <proposal>`, `gene
 <proposal> keep|replace|both` and `genea analysis kind <name> <proposal> todo|note`; each refreshes review.md.
 When the user says it is ready, run `genea analysis apply <name>`. It refuses unless the tree repo is on a
 clean, current main and Gramps Web matches it (then run `genea snapshot <ged>`, merge that PR, `git pull`,
-apply again). A re-run on the same person skips what is already in Gramps, so it is safe to collect again
+apply again).
+`apply` also refuses when the `Genea` source is missing in Gramps or the tree changed after the last build (`genea analysis build <name>` refreshes it).
+A re-run on the same person skips what is already in Gramps, so it is safe to collect again
 after new documents arrive: run `analyze` for the person again first, then repeat steps 2 to 6.
