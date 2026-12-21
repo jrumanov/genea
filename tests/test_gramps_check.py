@@ -80,3 +80,19 @@ def test_chan_change_on_expected_record_is_not_reported():
     p = prop("p-1", payload={"person_id": "fam/tree.ged#@I1@"})
     text = check_text(a, b, [p])
     assert "I2" in text and "I1" not in text.replace("I1x", "")
+
+
+def test_expected_records_link_to_person_of_an_earlier_run():
+    person = prop("p-2", "add_person", objects=[("people", "I77", True)])
+    link = prop("p-3", "link_child", payload={"child_id": "proposal:p-2", "family_id": "fam/tree.ged#@F1@"})
+    assert expected_records([link]) == {"F1"}
+    assert expected_records([link], known=[person, link]) == {"F1", "I77"}
+
+
+def test_check_text_clean_for_link_to_earlier_person():
+    person = prop("p-2", "add_person", objects=[("people", "I77", True)])
+    link = prop("p-3", "link_child", payload={"child_id": "proposal:p-2", "family_id": "fam/tree.ged#@F1@"})
+    a = ged("0 @I77@ INDI\n1 NAME A\n", "0 @F1@ FAM\n")
+    b = ged("0 @I77@ INDI\n1 NAME A\n1 FAMC @F1@\n", "0 @F1@ FAM\n1 CHIL @I77@\n")
+    assert "I77" in check_text(a, b, [link])
+    assert check_text(a, b, [link], [person, link]) == "Check: every changed record is explained by a proposal."

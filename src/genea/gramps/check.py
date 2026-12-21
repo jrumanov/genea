@@ -51,7 +51,19 @@ def _created(proposals: list[Proposal]) -> set[str]:
     }
 
 
-def expected_records(proposals: list[Proposal]) -> set[str]:
+def _person_of(ref: object, known: list[Proposal]) -> str | None:
+    """The Gramps id of the person the proposal `proposal:<id>` created, if that proposal was written."""
+    if not isinstance(ref, str) or not ref.startswith("proposal:"):
+        return None
+    pid = ref.split(":", 1)[1]
+    for q in known:
+        if q.id == pid and q.written:
+            return next((o.gramps_id for o in q.written.objects if o.kind == "people" and o.created and o.gramps_id),
+                        None)
+    return None
+
+
+def expected_records(proposals: list[Proposal], known: list[Proposal] | None = None) -> set[str]:
     out: set[str] = set()
     for p in proposals:
         if p.written:
@@ -60,11 +72,13 @@ def expected_records(proposals: list[Proposal]) -> set[str]:
             x = _xref(p.payload.get(key))
             if x:
                 out.add(x)
+        if person := _person_of(p.payload.get("child_id"), known or proposals):
+            out.add(person)
     return out
 
 
-def check_text(before: bytes, after: bytes, proposals: list[Proposal]) -> str:
-    unexpected = sorted(changed_records(before, after) - expected_records(proposals))
+def check_text(before: bytes, after: bytes, proposals: list[Proposal], known: list[Proposal] | None = None) -> str:
+    unexpected = sorted(changed_records(before, after) - expected_records(proposals, known))
     missing = sorted(_created(proposals) - _records(after).keys())
     blocks: list[str] = []
     if unexpected:

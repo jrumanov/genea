@@ -121,6 +121,7 @@ class _LiveExports(dict):
         self.ged_calls += 1
         now = self._signatures()
         records = {x: list(lines) for x, lines in self.blocks.items()}
+        records["HEAD"] = ["0 HEAD", "1 SOUR GENEA_TEST", f"1 NOTE export {self.ged_calls}"]  # differs per export
         order = list(self.order)
         for xref, (kind, state) in now.items():
             if self.initial.get(xref) != (kind, state):
@@ -265,7 +266,7 @@ def test_apply_refuses_changed_tree(ctx, fake, run, repo):
     name = _analysis(ctx)
     _update(ctx, name, "@I3@", "2 JAN 1878")
     (repo / "tree.ged").write_bytes(TREE.replace("2 DATE 1910", "2 DATE 1911").encode("utf-8"))
-    with pytest.raises(ToolError, match="tree changed after this analysis was made. Run analyze again"):
+    with pytest.raises(ToolError, match="tree changed after this analysis was made. Run `genea analysis build"):
         prepare(ctx, name, run=run)
     assert fake.requests == []
 
@@ -403,7 +404,7 @@ def test_undo_restores_and_reactivates(ctx, fake, run, prs, repo):
     assert prs[-1][prs[-1].index("--title") + 1] == f"[tree] genea: undo {name} {pid}"
 
 
-def test_undo_new_person_newest_first(ctx, fake, run, repo):
+def test_undo_new_person_newest_first(ctx, fake, run, repo, prs):
     name = _analysis(ctx)
     person, link = _new_child(ctx, name)
     api.build_iteration(ctx, name)
@@ -413,10 +414,13 @@ def test_undo_new_person_newest_first(ctx, fake, run, repo):
     with pytest.raises(ToolError, match=f"undo {link} first"):
         undo_proposal(ctx, name, person, fake.transport, run)
     assert undo_proposal(ctx, name, link, fake.transport, run).failed == {}
+    assert "Changed but not written" not in _body(prs)
     sync_main(fake, repo)
     assert fake.objects["families"][_handle("@F1@")]["child_ref_list"] == [
         {"ref": _handle(x)} for x in ("@I3@", "@I4@", "@I5@")]
     assert undo_proposal(ctx, name, person, fake.transport, run).failed == {}
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+    assert "Written but missing" not in _body(prs)
     assert set(fake.objects["people"]) == people and len(fake.objects["events"]) == 6
 
 
@@ -655,7 +659,8 @@ def test_apply_opens_one_commit_pr_without_head_noise(ctx, fake, run, repo, prs)
     branch = git(repo, "branch", "--list", "genea/*", "--format=%(refname:short)").split()[0]
     assert len(git(repo, "log", "--format=%H", f"main..{branch}").split()) == 1
     committed = git(repo, "show", f"{branch}:tree.ged").split("0 @")[0]
-    assert committed == git(repo, "show", "main:tree.ged").split("0 @")[0]  # the HEAD record
+    assert "export 2" not in committed  # the export's own HEAD is not in the PR
+    assert committed == git(repo, "show", "main:tree.ged").split("0 @")[0]  # main's HEAD record
     assert git(repo, "diff", "--name-only", "main", branch).split() == ["tree.ged"]
 
 
@@ -685,6 +690,7 @@ def test_apply_pr_body_lists_unexpected_record(ctx, fake, run, prs):
     result = _apply(ctx, name, fake, run)
     assert result.pr == PR_URL and result.written == [pid]
     assert "Changed but not written by genea:\n- I6" in _body(prs)
+    assert "Changed but not written by genea:\n- I6" in result.message
 
 
 def test_undo_refuses_when_gramps_differs_from_main(ctx, fake, run, prs):
@@ -707,3 +713,35 @@ def test_undo_pr_has_check_section(ctx, fake, run, prs, repo):
     sync_main(fake, repo)
     undo_proposal(ctx, name, pid, fake.transport, run)
     assert "Check: every changed record is explained by a proposal." in _body(prs)
+
+
+def test_prepare_follows_the_last_build_after_the_tree_changes(ctx, run, repo):
+    name = _analysis(ctx)
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    changed = TREE.replace("2 DATE 1910", "2 DATE 1911").encode("utf-8")
+    (repo / "tree.ged").write_bytes(changed)
+    with pytest.raises(ToolError, match=f"genea analysis build {name}"):  # never built: analysis.base_hash
+        prepare(ctx, name, run=run)
+    (repo / "tree.ged").write_bytes(TREE.encode("utf-8"))
+    api.build_iteration(ctx, name)
+    assert prepare(ctx, name, run=run).proposals
+    (repo / "tree.ged").write_bytes(changed)
+    with pytest.raises(ToolError, match="tree changed"):
+        prepare(ctx, name, run=run)
+    git(repo, "commit", "-am", "tree changed")
+    git(repo, "push", "origin", "main")
+    index_kb(ctx.kb, FakeEmbedder())
+    api.build_iteration(ctx, name)  # refreshes last_build
+    assert prepare(ctx, name, run=run).proposals
+
+
+def test_link_to_a_person_written_in_an_earlier_run_has_a_clean_check(ctx, fake, run, prs):
+    name = _analysis(ctx)
+    person, link = _new_child(ctx, name)
+    plan = prepare(ctx, name, only=[person], run=run)
+    apply_analysis(ctx, plan, fake.transport, run)
+    fake.exports.accept()  # the first PR was merged
+    result = apply_analysis(ctx, prepare(ctx, name, only=[link], run=run), fake.transport, run)
+    assert result.written == [link]
+    assert "Check: every changed record is explained by a proposal." in _body(prs)
+    assert "Changed but not written" not in result.message

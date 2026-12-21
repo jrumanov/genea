@@ -89,9 +89,10 @@ def _save(ctx: ToolContext, analysis: Analysis) -> None:
 def prepare(ctx: ToolContext, name: str, only: list[str] | None = None, run: Runner = default_runner) -> Plan:
     """Check every precondition of apply (spec §3.1); no Gramps request is made."""
     analysis = store.load(ctx.kb, name)
-    if analysis.base_hash != tree_hash(ctx, analysis.ged_file):
-        raise ToolError(f"The tree changed after this analysis was made. Run analyze again for "
-                        f"{analysis.scope.kind} {analysis.scope.id} first.")
+    base = analysis.last_build.base_hash if analysis.last_build else analysis.base_hash
+    if base != tree_hash(ctx, analysis.ged_file):
+        raise ToolError(f"The tree changed after this analysis was made. Run `genea analysis build {name}` again "
+                        f"(or analyze again for {analysis.scope.kind} {analysis.scope.id}) first.")
     active = {p.id for p in analysis.proposals if p.status == "active"}
     chosen = set(only) if only is not None else active
     unknown = [pid for pid in (only or []) if pid not in active]
@@ -173,7 +174,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
     written: list[Proposal] = []
     stale: dict[str, str] = {}
     failed: dict[str, str] = {}
-    pr, note = None, ""
+    pr, note, check = None, "", ""
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
             current = _exports(ctx, client)
@@ -203,10 +204,10 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
                 after = _exports(ctx, client)
                 ged_path = plan.repo / plan.ged_rel
                 on_main = ged_path.read_bytes() if ged_path.exists() else None
+                check = check_text(on_main or b"", after.ged, written, analysis.proposals)
                 pr = open_pr(plan.repo, plan.ged_rel, analysis.name,
                              Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
-                             _body(analysis, written, stale, failed) + "\n\n"
-                             + check_text(on_main or b"", after.ged, written), title, run)
+                             _body(analysis, written, stale, failed) + "\n\n" + check, title, run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The changes are in Gramps Web, but the snapshot PR failed: {exc}"
             else:
@@ -219,7 +220,13 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
         message += f" Snapshot PR: {pr}. Merge it, `git pull`, then run `genea index`."
     elif not written:
         message += " Nothing was written, so no snapshot PR was opened."
-    return ApplyResult(written=[p.id for p in written], stale=stale, failed=failed, pr=pr, message=message + note)
+    return ApplyResult(written=[p.id for p in written], stale=stale, failed=failed, pr=pr,
+                       message=message + note + _unclean(check))
+
+
+def _unclean(check: str) -> str:
+    """The Check block for the terminal, only when it found something."""
+    return "" if not check or check.startswith("Check: every") else "\n\n" + check
 
 
 def _name(kind: str, gramps_id: str | None, handle: str) -> str:
@@ -245,7 +252,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
     repo, ged_rel = _repo(ctx, analysis.ged_file, run)
     failed: dict[str, str] = {}
     undone = 0
-    pr, note = None, ""
+    pr, note, check = None, "", ""
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
             current = _exports(ctx, client)
@@ -285,8 +292,9 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
                 after = _exports(ctx, client)
                 ged_path = repo / ged_rel
                 on_main = ged_path.read_bytes() if ged_path.exists() else None
+                check = check_text(on_main or b"", after.ged, [explained], analysis.proposals)
                 pr = open_pr(repo, ged_rel, name, Exports(ged=keep_main_head(on_main or b"", after.ged), xml=after.xml),
-                             body + "\n\n" + check_text(on_main or b"", after.ged, [explained]),
+                             body + "\n\n" + check,
                              _title(ged_rel, f"genea: undo {name} {proposal_id}"), run)
             except (GrampsError, SnapshotError) as exc:
                 note = f" The snapshot PR failed: {exc}"
@@ -297,7 +305,7 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
         message = f"Undid {proposal_id} in Gramps Web; it is active again."
     if pr:
         message += f" Snapshot PR: {pr}."
-    return ApplyResult(written=[], stale={}, failed=failed, pr=pr, message=message + note)
+    return ApplyResult(written=[], stale={}, failed=failed, pr=pr, message=message + note + _unclean(check))
 
 
 def snapshot_only(ctx: ToolContext, ged_file: str, transport: httpx.BaseTransport | None = None,
