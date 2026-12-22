@@ -138,7 +138,8 @@ def _body(analysis: Analysis, written: list[Proposal], stale: dict[str, str], fa
 
 def _write_all(ctx: ToolContext, analysis: Analysis, plan: Plan, client: GrampsClient, resolver: Resolver,
                log: WriteLog, new_people: dict[str, str], written: list[Proposal], stale: dict[str, str],
-               failed: dict[str, str]) -> None:
+               failed: dict[str, str]) -> list[str]:
+    """Write the proposals; returns what was left out of their citations (see CitationLinks.warnings)."""
     links = CitationLinks(ctx.kb.settings, ctx.kb.root)
     for p in sorted(plan.proposals, key=lambda p: p.operation != "add_person"):  # new people first
         try:
@@ -164,6 +165,7 @@ def _write_all(ctx: ToolContext, analysis: Analysis, plan: Plan, client: GrampsC
             if handle := _created_person(p):
                 new_people[p.id] = handle
         _save(ctx, analysis)  # after each proposal, so a crash keeps what was written
+    return links.warnings()
 
 
 def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport | None = None,
@@ -177,6 +179,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
     stale: dict[str, str] = {}
     failed: dict[str, str] = {}
     pr, note, check = None, "", ""
+    link_warnings: list[str] = []
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
             current = _exports(ctx, client)
@@ -194,7 +197,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
             raise ToolError(f"Nothing was written to Gramps Web: {exc}") from exc
         new_people = {p.id: h for p in analysis.proposals if (h := _created_person(p))}
         try:
-            _write_all(ctx, analysis, plan, client, resolver, log, new_people, written, stale, failed)
+            link_warnings = _write_all(ctx, analysis, plan, client, resolver, log, new_people, written, stale, failed)
         except Exception as exc:
             if not written:
                 raise
@@ -226,7 +229,7 @@ def apply_analysis(ctx: ToolContext, plan: Plan, transport: httpx.BaseTransport 
     elif not written:
         message += " Nothing was written, so no snapshot PR was opened."
     return ApplyResult(written=[p.id for p in written], stale=stale, failed=failed, pr=pr,
-                       message=message + note + _unclean(check))
+                       message=message + note + _unclean(check) + "".join(f"\n{w}" for w in link_warnings))
 
 
 def _unclean(check: str) -> str:
