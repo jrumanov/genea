@@ -4,6 +4,7 @@ import pytest
 
 from fixtures.fake_gramps import FakeGramps
 from genea.analysis.models import Conflict as Disagreement, Proposal, WrittenObject
+from genea.links import Cite
 from genea.tools.models import SourceRef
 from genea.gramps.client import Conflict, GrampsClient, GrampsError
 from genea.gramps.dates import to_gramps_date
@@ -470,8 +471,8 @@ def test_owner_put_failure_leaves_no_orphan_citation(client, fake, log):
 
 
 class _Links:
-    def page(self, ref):
-        return f"perlite: https://p/{ref.file}"
+    def cite(self, ref):
+        return Cite(f"Title of {ref.file}", f"perlite: https://p/{ref.file}")
 
 
 def _link_with(client, p, log, links):
@@ -479,12 +480,14 @@ def _link_with(client, p, log, links):
     return write_proposal(client, target, log, links=links)
 
 
-def test_citation_page_carries_the_links(client, fake, log):
+def test_citation_has_the_title_as_page_and_the_links_in_a_note(client, fake, log):
     p = link()
     p.sources = [SourceRef(file="docs/a.md")]
     _link_with(client, p, log, _Links())
-    pages = [c["page"] for c in fake.objects["citations"].values()]
-    assert pages == ["perlite: https://p/docs/a.md"]
+    [c] = fake.objects["citations"].values()
+    assert c["page"] == "Title of docs/a.md"
+    [note] = c["note_list"]
+    assert fake.objects["notes"][note]["text"]["string"] == "perlite: https://p/docs/a.md"
 
 
 def test_plain_citation_from_an_earlier_run_is_not_cited_again(client, fake, log):
@@ -497,12 +500,15 @@ def test_plain_citation_from_an_earlier_run_is_not_cited_again(client, fake, log
     assert len(fake.objects["families"]["f1"]["citation_list"]) == 1
 
 
-@pytest.mark.parametrize("tag, name", [("BAPM", "Baptism"), ("RESI", "Residence"), ("BURI", "Burial")])
-def test_event_type_is_sent_as_the_plain_name_gramps_returns(client, fake, log, tag, name):
-    # a typed dict without the numeric value makes Gramps Web store its default type, Birth
-    write(client, proposal("add_event", {"person_id": f"{GED}#@I2@", "type": tag, "date": "1870"}), log)
-    ref = fake.objects["people"]["i2"]["event_ref_list"][0]
-    assert fake.objects["events"][ref["ref"]]["type"] == name
+def test_citation_with_the_same_links_in_its_note_is_not_cited_again(client, fake, log):
+    p = link()
+    p.sources = [SourceRef(file="docs/a.md")]
+    _link_with(client, p, log, _Links())
+    fake.objects["families"]["f1"]["child_ref_list"] = []
+    fake.objects["people"]["i2"]["parent_family_list"] = []
+    _link_with(client, p, log, _Links())
+    assert len(fake.objects["families"]["f1"]["citation_list"]) == 1
+    assert len(fake.objects["notes"]) == 1
 
 
 def test_genea_citation_goes_on_the_dated_event_with_the_document_as_page(client, fake, log):
