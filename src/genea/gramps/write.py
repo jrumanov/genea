@@ -52,7 +52,7 @@ def _status(exc: GrampsError) -> int:
 
 def _event(type_name: str, date: dict | None, place: str | None, description: str | None = None,
            notes: list[str] | None = None) -> dict:
-    out = {"_class": "Event", "type": {"_class": "EventType", "string": type_name}, "place": place or ""}
+    out = {"_class": "Event", "type": type_name, "place": place or ""}
     if date:
         out["date"] = date
     if description:
@@ -64,7 +64,7 @@ def _event(type_name: str, date: dict | None, place: str | None, description: st
 
 def _add_event_ref(person: dict, event_handle: str, type_name: str, role: str = "Primary") -> dict:
     person = {**person, "event_ref_list": [*(person.get("event_ref_list") or []), {
-        "_class": "EventRef", "ref": event_handle, "role": {"_class": "EventRoleType", "string": role}}]}
+        "_class": "EventRef", "ref": event_handle, "role": role}]}
     index = len(person["event_ref_list"]) - 1
     for name, key in (("Birth", "birth_ref_index"), ("Death", "death_ref_index")):
         if type_name == name and person.get(key, -1) == -1:
