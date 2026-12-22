@@ -270,6 +270,9 @@ def _add_note(w: _Writer, t: Target) -> None:
 
 def _add_source_citation(w: _Writer, t: Target) -> None:
     kind, owner, etag = t.reads["owner"]
+    if not t.proposal.payload.get("page") and t.proposal.sources and t.source_handle == t.document_source:
+        w.update(kind, _cite(w, t, owner), etag)  # the Genea source: one citation per document, with its links
+        return
     citation = w.create("citations", {"_class": "Citation", "source_handle": t.source_handle,
                                       "page": t.proposal.payload.get("page") or ""})
     w.update(kind, {**owner, "citation_list": [*(owner.get("citation_list") or []), citation]}, etag)

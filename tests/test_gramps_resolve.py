@@ -254,3 +254,25 @@ def test_stored_todo_note_does_not_make_a_general_note_stale(resolver, fake):
 def test_link_child_gets_the_document_source(resolver):
     p = proposal("link_child", {"family_id": f"{GED}#@F1@", "child_id": f"{GED}#@I2@"})
     assert resolver.resolve(p, {}).document_source == "sg"
+
+
+def _two_residences(fake):
+    for handle, gid, date in (("r1", "E20", "1900"), ("r2", "E21", "1950")):
+        fake.add("events", {"handle": handle, "gramps_id": gid, "type": "Residence", "date": to_gramps_date(date),
+                            "place": "pl1", "description": ""})
+    fake.objects["people"]["i2"]["event_ref_list"] = [{"ref": "r1"}, {"ref": "r2"}]
+
+
+def test_source_citation_picks_the_event_with_the_given_date(resolver, fake):
+    _two_residences(fake)
+    p = proposal("add_source_citation", {"person_id": f"{GED}#@I2@", "source": "Genea", "event_type": "RESI",
+                                         "date": "1950"})
+    assert resolver.resolve(p, {}).reads["owner"][1]["handle"] == "r2"
+
+
+@pytest.mark.parametrize("date", [None, "1999"])
+def test_source_citation_without_a_unique_match_is_stale(resolver, fake, date):
+    _two_residences(fake)
+    payload = {"person_id": f"{GED}#@I2@", "source": "Genea", "event_type": "RESI"}
+    with pytest.raises(Stale, match="exactly one"):
+        resolver.resolve(proposal("add_source_citation", {**payload, **({"date": date} if date else {})}), {})

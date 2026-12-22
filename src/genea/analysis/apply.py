@@ -359,8 +359,10 @@ def written_but_missing(ctx: ToolContext, analysis: Analysis, p: Proposal) -> bo
     if p.operation == "add_source_citation":
         if not pl.get("event_type") or _GRAMPS_ID.match(pl["source"]):
             return False  # person-level citations and Gramps ids are not in the index
-        rows = q("SELECT source_citations FROM events WHERE ged_file = ? AND owner_xref = ? AND type = ?",
+        rows = q("SELECT source_citations, date_raw FROM events WHERE ged_file = ? AND owner_xref = ? AND type = ?",
                  (ged, _xref(pl.get("person_id") or pl["family_id"]), pl["event_type"])).fetchall()
+        if pl.get("date"):
+            rows = [r for r in rows if " ".join((r["date_raw"] or "").upper().split()) == " ".join(pl["date"].upper().split())]
         return not any(c.get("source") == pl["source"] for r in rows for c in json.loads(r["source_citations"]))
     if p.operation == "link_child":
         child = pl["child_id"]

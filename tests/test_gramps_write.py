@@ -503,3 +503,18 @@ def test_event_type_is_sent_as_the_plain_name_gramps_returns(client, fake, log, 
     write(client, proposal("add_event", {"person_id": f"{GED}#@I2@", "type": tag, "date": "1870"}), log)
     ref = fake.objects["people"]["i2"]["event_ref_list"][0]
     assert fake.objects["events"][ref["ref"]]["type"] == name
+
+
+def test_genea_citation_goes_on_the_dated_event_with_the_document_as_page(client, fake, log):
+    for handle, gid, date in (("r1", "E20", "1900"), ("r2", "E21", "1950")):
+        fake.add("events", {"handle": handle, "gramps_id": gid, "type": "Residence", "date": to_gramps_date(date),
+                            "place": "pl1", "description": "", "citation_list": []})
+    fake.objects["people"]["i2"]["event_ref_list"] = [{"ref": "r1"}, {"ref": "r2"}]
+    p = proposal("add_source_citation", {"person_id": f"{GED}#@I2@", "source": "Genea", "event_type": "RESI",
+                                         "date": "1950"})
+    p.sources = [SourceRef(file="docs/a.md")]
+    write(client, p, log)
+    assert fake.objects["events"]["r1"]["citation_list"] == []
+    [handle] = fake.objects["events"]["r2"]["citation_list"]
+    assert fake.objects["citations"][handle]["page"] == "docs/a.md"
+    assert fake.objects["citations"][handle]["source_handle"] == "sg"

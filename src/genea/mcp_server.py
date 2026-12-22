@@ -190,7 +190,7 @@ def build_server(source: ToolContext | IndexGate) -> MCPServer:
         update_event {person_id, line, date?, place?} (line from get_person);
         add_note {person_id or family_id, text, kind?} (kind 'todo' only when unsure or ambiguous, else 'note'; written text is Slovak and
         genea adds a Genea citation for the document, so write no 'Source:' line); add_source_citation {person_id or family_id (exactly one), source, page?,
-        event_type?} (MARR, DIV and other family events are cited with family_id and event_type); link_child {family_id, child_id} (child_id may be 'proposal:<id>' of an add_person
+        event_type?, date?} (source 'Genea' with no page cites the proposal's documents, with their links; date picks one of several events of event_type) (MARR, DIV and other family events are cited with family_id and event_type); link_child {family_id, child_id} (child_id may be 'proposal:<id>' of an add_person
         proposal); add_person {given, surname, sex?, birth_date?, birth_place?}. sources are citations copied
         from tool results, like '[docs/matrika.pdf p.3]'. conflict_line (add_event, add_note): the line of the tree's
         existing event this disagrees with (get_person lists it); the user then decides keep, replace or both."""
