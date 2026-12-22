@@ -5,6 +5,7 @@ The page holds the links alone; only a source with no link to give keeps its KB 
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -13,12 +14,13 @@ from genea.analysis.sourcenote import citation_page
 from genea.config import Settings
 from genea.tools.models import SourceRef
 
-SEP = " · "
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
+_URL = re.compile(r"https?://\S+")
+_IMAGE_EXT = r"\.(?:jpe?g|png|tiff?)"
 
 
 def _urls(page: str) -> set[str]:
-    return {x.split(": ", 1)[1] for x in page.split(SEP) if x.startswith(("perlite: ", "immich: "))}
+    return set(_URL.findall(page))
 
 
 def same_citation(existing: str, plain: str, page: str) -> bool:
@@ -36,17 +38,29 @@ class CitationLinks:
         text = citation_page(ref)
         if ref.line is not None or ref.page is not None or ref.start_s is not None:
             return text
-        base = Path(ref.file)
-        stem = base.with_suffix("")
-        parts: list[str] = []
+        stem = Path(ref.file).with_suffix("")
+        lines: list[str] = []
+        if self.s.immich_url_remote:
+            for label, image in self._images(stem):
+                if asset := self._asset(image):
+                    lines.append(f"immich{label}: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
         md = stem.with_suffix(".md")
         if self.s.perlite_url_remote and (self.kb / md).is_file():
-            parts.append("perlite: " + self._perlite(md))
-        image = next((stem.with_suffix(x) for x in IMAGE_SUFFIXES if (self.kb / stem.with_suffix(x)).is_file()), None)
-        asset = self._asset(image) if image and self.s.immich_url_remote else None
-        if asset:
-            parts.append(f"immich: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
-        return SEP.join(parts) or text
+            lines.append("perlite: " + self._perlite(md))
+        return "\n".join(lines) or text
+
+    def _images(self, stem: Path) -> list[tuple[str, Path]]:
+        """The image of a document: the file of the same name, else its scanned sides (name_a1.jpg, name_a2.jpg)."""
+        for ext in IMAGE_SUFFIXES:
+            if (self.kb / stem.with_suffix(ext)).is_file():
+                return [("", stem.with_suffix(ext))]
+        folder = self.kb / stem.parent
+        if not folder.is_dir():
+            return []
+        side = re.compile(rf"^{re.escape(stem.name)}_?a(\d+){_IMAGE_EXT}$", re.I)
+        found = sorted(((int(m.group(1)), f.name) for f in folder.iterdir() if (m := side.match(f.name))))
+        sides = [(f" a{n}", stem.parent / name) for n, name in found]
+        return sides if len(sides) > 1 else [("", path) for _, path in sides]
 
     def _perlite(self, md: Path) -> str:
         stem = md.with_suffix("").as_posix().replace("03 documents", "03-documents")
