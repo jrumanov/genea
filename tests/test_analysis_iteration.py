@@ -396,3 +396,18 @@ def test_build_both_adds_without_marking(actx, analysis_kb):
     _decide(analysis_kb, name, pid, "both")
     result = api.build_iteration(actx, name)
     assert "Superseded" not in (analysis_kb.root / result.iteration).read_text(encoding="utf-8")
+
+
+def test_citation_goes_on_the_residence_with_the_given_date(tmp_path):
+    tree = TREE.replace("0 @I4@ INDI\n", "0 @I4@ INDI\n1 RESI Adresa: A\n2 DATE 1900\n1 RESI Adresa: B\n2 DATE 1950\n")
+    kb = make_analysis_kb(tmp_path / "resi", tree)
+    ctx = open_tools(kb, FakeEmbedder())
+    name = api.analyze(ctx, "person", "tree.ged#@I4@").name
+    api.propose(ctx, name, "add_source_citation", {"person_id": "tree.ged#@I4@", "source": "Genea", "event_type": "RESI",
+                                                   "date": "1950"}, CITE, "why")
+    result = api.build_iteration(ctx, name)
+    ctx.conn.close()
+    assert result.applied == ["p-1"] and result.stale == []
+    text = (kb.root / result.iteration).read_text(encoding="utf-8")
+    assert "1 RESI Adresa: A\n2 DATE 1900\n1 RESI" in text
+    assert "1 RESI Adresa: B\n2 DATE 1950\n2 SOUR Genea\n3 PAGE docs/zapis.txt\n2 NOTE GENEA v1" in text

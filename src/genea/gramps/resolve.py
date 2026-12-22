@@ -262,6 +262,8 @@ class Resolver:
 
     def _add_source_citation(self, p: Proposal, target: Target, new_people: dict[str, str]) -> None:
         target.source_handle = self.source_handle(p.payload["source"])
+        if target.source_handle == self.document_source_handle():
+            target.document_source = target.source_handle  # a Genea citation is written per document, with its links
         _, kind, owner, etag = self._owner(p.payload)  # a family event (MARR) is stored on the family
         ref = p.payload.get("person_id") or p.payload["family_id"]
         tag = p.payload.get("event_type")
@@ -269,8 +271,11 @@ class Resolver:
             target.reads["owner"] = (kind, owner, etag)
             return
         events = self._events(owner, _gramps_type(tag))
+        if p.payload.get("date"):  # picks one of several events of this type
+            events = [e for e in events if same_date(e[0].get("date"), p.payload["date"])]
         if len(events) != 1:
-            raise Stale(f"Gramps has {len(events)} {_type_name(tag)} events for {ref}, "
+            raise Stale(f"Gramps has {len(events)} {_type_name(tag)} events for {ref}"
+                        f"{' on ' + p.payload['date'] if p.payload.get('date') else ''}, "
                         f"the proposal expects exactly one")
         event, event_etag = events[0]
         target.reads["owner"] = ("events", event, event_etag)

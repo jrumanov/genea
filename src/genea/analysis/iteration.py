@@ -13,11 +13,16 @@ from genea.analysis import store
 from genea.analysis.gedwrite import GedEditor, GedWriteError, text_lines
 from genea.analysis.models import Analysis, BuildResult, Finding, LastBuild, Proposal
 from genea.analysis.report import render_report
-from genea.analysis.sourcenote import event_description, superseded, with_source
+from genea.analysis.sourcenote import citation_page, event_description, superseded, with_source
 from genea.changes.export import describe_operation
 from genea.ingest.gedcom.parser import GedLine, parse_gedcom
 from genea.kb import KnowledgeBase
 from genea.tools.base import ToolError
+
+
+def _date_of(line) -> str:
+    child = next((c for c in line.children if c.tag == "DATE"), None)
+    return " ".join((child.value or "").upper().split()) if child is not None else ""
 
 
 class Stale(Exception):
@@ -147,13 +152,16 @@ class _Builder:
         if event_type:
             end = self.editor.subtree_end(rec)
             events = [i for i in range(rec + 1, end + 1) if self.lines[i].level == 1 and self.lines[i].tag == event_type]
+            if p.payload.get("date"):  # picks one of several events of this type
+                events = [i for i in events if _date_of(self.lines[i]) == " ".join(p.payload["date"].upper().split())]
             if len(events) != 1:
-                raise Stale(f"the {'family' if p.payload.get('family_id') else 'person'} has {len(events)} {event_type} events, "
-                            "not exactly one")
+                raise Stale(f"the {'family' if p.payload.get('family_id') else 'person'} has {len(events)} {event_type} events"
+                            f"{' on ' + p.payload['date'] if p.payload.get('date') else ''}, not exactly one")
             owner, level = events[0], 2
         lines = text_lines(level, "SOUR", p.payload["source"])
-        if p.payload.get("page"):
-            lines.append(f"{level + 1} PAGE {p.payload['page']}")
+        page = p.payload.get("page") or (citation_page(p.sources[0]) if p.sources else None)
+        if page:
+            lines.append(f"{level + 1} PAGE {page}")
         self.editor.insert_after(self.editor.subtree_end(owner), lines + text_lines(level, "NOTE", self.marker(p)))
 
     def link_child(self, p: Proposal) -> None:
