@@ -93,8 +93,8 @@ def test_add_event_creates_then_links(client, fake, log):
     person = fake.objects["people"]["i2"]
     ref = person["event_ref_list"][0]
     event = fake.objects["events"][ref["ref"]]
-    assert event["type"] == {"_class": "EventType", "string": "Death"} and event["place"] == "pl1"
-    assert ref["role"] == {"_class": "EventRoleType", "string": "Primary"}
+    assert event["type"] == "Death" and event["place"] == "pl1"
+    assert ref["role"] == "Primary"
     assert person["death_ref_index"] == 0 and person["birth_ref_index"] == -1
     assert [(o.kind, o.created) for o in record.objects] == [("events", True), ("people", False)]
 
@@ -109,7 +109,7 @@ def test_add_person_with_birth(client, fake, log):
     assert person["primary_name"]["first_name"] == "Eva"
     assert person["primary_name"]["surname_list"][0]["surname"] == "Weiss"
     birth = fake.objects["events"][person["event_ref_list"][0]["ref"]]
-    assert birth["type"]["string"] == "Birth" and birth["date"]["dateval"][2] == 1900
+    assert birth["type"] == "Birth" and birth["date"]["dateval"][2] == 1900
     assert person["birth_ref_index"] == 0
     assert [(o.kind, o.created) for o in record.objects] == [("people", True), ("events", True), ("people", False)]
 
@@ -323,8 +323,8 @@ def test_write_family_marriage_and_note(client, fake, log):
     write(client, proposal("add_note", {"family_id": f"{GED}#@F1@", "text": "Rodina"}, pid="p-2"), log)
     family = fake.objects["families"]["f1"]
     [ref] = family["event_ref_list"]
-    assert fake.objects["events"][ref["ref"]]["type"]["string"] == "Marriage"
-    assert ref["role"]["string"] == "Family" and len(family["note_list"]) == 1
+    assert fake.objects["events"][ref["ref"]]["type"] == "Marriage"
+    assert ref["role"] == "Family" and len(family["note_list"]) == 1
 
 
 def resi(address, pid="p-1"):
@@ -495,3 +495,11 @@ def test_plain_citation_from_an_earlier_run_is_not_cited_again(client, fake, log
     fake.objects["people"]["i2"]["parent_family_list"] = []
     _link_with(client, p, log, _Links())
     assert len(fake.objects["families"]["f1"]["citation_list"]) == 1
+
+
+@pytest.mark.parametrize("tag, name", [("BAPM", "Baptism"), ("RESI", "Residence"), ("BURI", "Burial")])
+def test_event_type_is_sent_as_the_plain_name_gramps_returns(client, fake, log, tag, name):
+    # a typed dict without the numeric value makes Gramps Web store its default type, Birth
+    write(client, proposal("add_event", {"person_id": f"{GED}#@I2@", "type": tag, "date": "1870"}), log)
+    ref = fake.objects["people"]["i2"]["event_ref_list"][0]
+    assert fake.objects["events"][ref["ref"]]["type"] == name
