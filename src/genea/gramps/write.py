@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from genea.analysis.models import WriteRecord, WrittenObject
-from genea.links import same_citation
+from genea.links import Cite, same_citation
 from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.gramps.client import Conflict, GrampsClient, GrampsError
 from genea.gramps.resolve import TAG_TO_GRAMPS, Target
@@ -203,20 +203,25 @@ def _note(w: _Writer, text: str) -> str:
 
 
 def _cite(w: _Writer, t: Target, obj: dict) -> dict:
-    """obj with one Genea citation per proposal source, skipping a source/page pair it already has."""
-    have: list[tuple[str | None, str]] = []
+    """obj with one Genea citation per proposal source, skipping a document it already cites.
+
+    With links, the page is the title of the document and the links are one note on the citation."""
+    have: list[tuple[str | None, str, list[str]]] = []
     for h in obj.get("citation_list") or []:
         c, _ = w.client.get("citations", h)
-        have.append((c.get("source_handle"), c.get("page") or ""))
+        notes = [(w.client.get("notes", n)[0].get("text") or {}).get("string", "") for n in c.get("note_list") or []]
+        have.append((c.get("source_handle"), c.get("page") or "", notes))
     handles = list(obj.get("citation_list") or [])
     for ref in t.proposal.sources:
         plain = citation_page(ref)
-        page = w.links.page(ref) if w.links else plain
-        if any(src == t.document_source and same_citation(old, plain, page) for src, old in have):
+        cite = w.links.cite(ref) if w.links else Cite(plain, None)
+        if any(src == t.document_source and same_citation(page, notes, plain, cite) for src, page, notes in have):
             continue
-        have.append((t.document_source, page))
-        handles.append(w.create("citations", {"_class": "Citation", "source_handle": t.document_source,
-                                              "page": page}))
+        have.append((t.document_source, cite.page, [cite.note or ""]))
+        citation = {"_class": "Citation", "source_handle": t.document_source, "page": cite.page}
+        if cite.note:
+            citation["note_list"] = [_note(w, cite.note)]
+        handles.append(w.create("citations", citation))
     return {**obj, "citation_list": handles} if handles else obj
 
 

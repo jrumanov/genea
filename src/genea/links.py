@@ -1,6 +1,7 @@
 """Stable links written into Gramps citations: the Perlite page of a .md and the Immich page of its image.
 
-The page holds the links alone; only a source with no link to give keeps its KB path."""
+The citation page is one line, the title of the document; the links go into a note on the citation, one per
+line. A source with no link to give keeps its KB path as the page and gets no note."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import json
 import re
 import urllib.request
 from collections.abc import Callable
+from typing import NamedTuple
 from pathlib import Path
 
 from genea.analysis.sourcenote import citation_page
@@ -23,9 +25,17 @@ def _urls(page: str) -> set[str]:
     return set(_URL.findall(page))
 
 
-def same_citation(existing: str, plain: str, page: str) -> bool:
-    """Whether a stored citation page already cites what `page` (or its plain KB path) cites."""
-    return existing in (plain, page) or bool(_urls(existing) & _urls(page))
+class Cite(NamedTuple):
+    page: str  # one line
+    note: str | None  # the links, one per line; None when there is none to give
+
+
+def same_citation(existing_page: str, existing_notes: list[str], plain: str, cite: Cite) -> bool:
+    """Whether a stored citation (its page and the texts of its notes) already cites what `cite` cites."""
+    if cite.note is None:
+        return existing_page in (plain, cite.page)
+    stored = _urls(existing_page).union(*(_urls(n) for n in existing_notes))
+    return existing_page == plain or bool(stored & _urls(cite.note))
 
 
 class CitationLinks:
@@ -34,10 +44,10 @@ class CitationLinks:
         self.lookup = lookup or self._immich_lookup
         self._assets: dict[str, str | None] = {}
 
-    def page(self, ref: SourceRef) -> str:
-        text = citation_page(ref)
+    def cite(self, ref: SourceRef) -> Cite:
+        plain = citation_page(ref)
         if ref.line is not None or ref.page is not None or ref.start_s is not None:
-            return text
+            return Cite(plain, None)
         stem = Path(ref.file).with_suffix("")
         lines: list[str] = []
         if self.s.immich_url_remote:
@@ -45,9 +55,22 @@ class CitationLinks:
                 if asset := self._asset(image):
                     lines.append(f"immich{label}: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
         md = stem.with_suffix(".md")
-        if self.s.perlite_url_remote and (self.kb / md).is_file():
+        has_md = (self.kb / md).is_file()
+        if self.s.perlite_url_remote and has_md:
             lines.append("perlite: " + self._perlite(md))
-        return "\n".join(lines) or text
+        if not lines:
+            return Cite(plain, None)
+        return Cite(self._title(md) or plain if has_md else plain, "\n".join(lines))
+
+    def _title(self, md: Path) -> str | None:
+        """The heading of the .md, or its first line."""
+        try:
+            for line in (self.kb / md).read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    return line.lstrip("#").strip() or None
+        except OSError:
+            pass
+        return None
 
     def _images(self, stem: Path) -> list[tuple[str, Path]]:
         """The image of a document: the file of the same name, else its scanned sides (name_a1.jpg, name_a2.jpg)."""
