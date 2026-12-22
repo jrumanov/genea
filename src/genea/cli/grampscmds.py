@@ -11,6 +11,7 @@ from genea.analysis.apply import ApplyResult, Plan, apply_analysis, prepare, sna
 from genea.changes.export import describe_operation
 from genea.cli import common
 from genea.cli.app import analysis_app, app, gramps_app
+from genea.gramps import relink as relink_mod
 from genea.gramps.client import GrampsClient, GrampsError, open_client, pick_url, tree_for, urls_of
 from genea.gramps.credentials import CredentialsMissing, env_name, store_password
 from genea.gramps.snapshot import SnapshotError, default_runner
@@ -71,6 +72,54 @@ def check(ctx: typer.Context,
         if "DeleteObject" not in perms:
             common.console.print("[yellow]DeleteObject is missing: clean-up and undo need it. "
                                  "Give the user the Editor role or higher.[/yellow]")
+
+
+@gramps_app.command()
+def relink(ctx: typer.Context,
+           ged_file: str = typer.Argument(..., metavar="GED", help="The KB-relative .ged"),
+           replace: list[str] = typer.Option(..., "--replace", metavar="OLD=NEW",
+                                             help="Swap a link base, e.g. https://immich.x.ts.net=http://immich.home; repeatable"),
+           apply_changes: bool = typer.Option(False, "--apply", help="Write the changes; without it only show them"),
+           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
+    """Replace the base of the links in Gramps citation notes and pages. Shows the changes unless --apply is given."""
+    try:
+        replacements = relink_mod.parse_replacements(replace)
+    except ValueError as exc:
+        _fail(exc)
+    kb = common.open_kb(ctx)
+    try:
+        with open_client(kb, ged_file, TRANSPORT) as client:
+            plan = relink_mod.plan_relink(client, replacements)
+            _print_relink(plan)
+            if not plan.changes or not apply_changes:
+                if plan.changes:
+                    common.console.print("Dry run: nothing was written. Add --apply to write these changes.")
+                return
+            if not yes and not typer.confirm(f"Write {len(plan.changes)} change(s) to Gramps Web?"):
+                common.console.print("Nothing was written.")
+                raise typer.Exit(1)
+            result = relink_mod.apply_relink(client, plan, replacements)
+    except _ERRORS as exc:
+        _fail(exc)
+    common.console.print(f"Written: {result.written} of {len(plan.changes)}.")
+    for label, why in result.failed.items():
+        common.console.print(f"[red]failed: {escape(label)}: {escape(why)}[/red]")
+    if result.written:
+        common.console.print(f"Gramps Web now differs from main: run genea snapshot {escape(ged_file)}, "
+                             f"merge that PR and git pull.")
+    if result.failed:
+        raise typer.Exit(1)
+
+
+def _print_relink(plan: relink_mod.Plan) -> None:
+    console = common.console
+    for c in plan.changes:
+        console.print(f"[bold]{escape(c.kind[:-1])} {escape(c.gramps_id or c.handle)}[/bold]")
+        for old, new in c.urls:
+            console.print(f"  {escape(old)}\n  -> {escape(new)}")
+    if plan.styled:
+        console.print(f"[yellow]Skipped (styled notes, edit by hand): {escape(', '.join(plan.styled))}[/yellow]")
+    console.print(f"{len(plan.changes)} object(s) to change.")
 
 
 def _with_tools(ctx: typer.Context, fn, *args):
