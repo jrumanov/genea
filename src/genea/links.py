@@ -1,6 +1,6 @@
 """Stable links written into Gramps citations: the Perlite page of a .md and the Immich page of its image.
 
-The KB path always comes first, so a citation can be matched without its links."""
+The page holds the links alone; only a source with no link to give keeps its KB path."""
 
 from __future__ import annotations
 
@@ -17,9 +17,13 @@ SEP = " · "
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
 
 
-def page_key(page: str) -> str:
-    """The KB path of a citation page, without the link parts."""
-    return page.split(SEP, 1)[0]
+def _urls(page: str) -> set[str]:
+    return {x.split(": ", 1)[1] for x in page.split(SEP) if x.startswith(("perlite: ", "immich: "))}
+
+
+def same_citation(existing: str, plain: str, page: str) -> bool:
+    """Whether a stored citation page already cites what `page` (or its plain KB path) cites."""
+    return existing in (plain, page) or bool(_urls(existing) & _urls(page))
 
 
 class CitationLinks:
@@ -34,7 +38,7 @@ class CitationLinks:
             return text
         base = Path(ref.file)
         stem = base.with_suffix("")
-        parts = [text]
+        parts: list[str] = []
         md = stem.with_suffix(".md")
         if self.s.perlite_url_remote and (self.kb / md).is_file():
             parts.append("perlite: " + self._perlite(md))
@@ -42,7 +46,7 @@ class CitationLinks:
         asset = self._asset(image) if image and self.s.immich_url_remote else None
         if asset:
             parts.append(f"immich: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
-        return SEP.join(parts)
+        return SEP.join(parts) or text
 
     def _perlite(self, md: Path) -> str:
         stem = md.with_suffix("").as_posix().replace("03 documents", "03-documents")

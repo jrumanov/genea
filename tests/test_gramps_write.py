@@ -471,7 +471,7 @@ def test_owner_put_failure_leaves_no_orphan_citation(client, fake, log):
 
 class _Links:
     def page(self, ref):
-        return f"{ref.file} · perlite: https://p/{ref.file}"
+        return f"perlite: https://p/{ref.file}"
 
 
 def _link_with(client, p, log, links):
@@ -484,7 +484,7 @@ def test_citation_page_carries_the_links(client, fake, log):
     p.sources = [SourceRef(file="docs/a.md")]
     _link_with(client, p, log, _Links())
     pages = [c["page"] for c in fake.objects["citations"].values()]
-    assert pages == ["docs/a.md · perlite: https://p/docs/a.md"]
+    assert pages == ["perlite: https://p/docs/a.md"]
 
 
 def test_plain_citation_from_an_earlier_run_is_not_cited_again(client, fake, log):

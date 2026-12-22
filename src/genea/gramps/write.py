@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from genea.analysis.models import WriteRecord, WrittenObject
-from genea.links import page_key
+from genea.links import same_citation
 from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.gramps.client import Conflict, GrampsClient, GrampsError
 from genea.gramps.resolve import TAG_TO_GRAMPS, Target
@@ -204,16 +204,17 @@ def _note(w: _Writer, text: str) -> str:
 
 def _cite(w: _Writer, t: Target, obj: dict) -> dict:
     """obj with one Genea citation per proposal source, skipping a source/page pair it already has."""
-    have = set()
+    have: list[tuple[str | None, str]] = []
     for h in obj.get("citation_list") or []:
         c, _ = w.client.get("citations", h)
-        have.add((c.get("source_handle"), page_key(c.get("page") or "")))
+        have.append((c.get("source_handle"), c.get("page") or ""))
     handles = list(obj.get("citation_list") or [])
     for ref in t.proposal.sources:
-        page = w.links.page(ref) if w.links else citation_page(ref)
-        if (t.document_source, page_key(page)) in have:
+        plain = citation_page(ref)
+        page = w.links.page(ref) if w.links else plain
+        if any(src == t.document_source and same_citation(old, plain, page) for src, old in have):
             continue
-        have.add((t.document_source, page_key(page)))
+        have.append((t.document_source, page))
         handles.append(w.create("citations", {"_class": "Citation", "source_handle": t.document_source,
                                               "page": page}))
     return {**obj, "citation_list": handles} if handles else obj
