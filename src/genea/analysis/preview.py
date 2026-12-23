@@ -9,14 +9,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-from genea.analysis.models import Proposal
+import httpx
+
+from genea.analysis.models import Analysis, Proposal
 from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.changes.export import describe_operation
-from genea.gramps.client import GrampsClient
+from genea.gramps.client import GrampsClient, GrampsError, open_client
+from genea.gramps.credentials import CredentialsMissing
 from genea.gramps.dates import same_date
 from genea.gramps.resolve import Resolver, Stale, Target, _show_date, gramps_id
 from genea.gramps.write import _shared_citation
 from genea.links import Cite, CitationLinks, same_citation
+from genea.tools.base import ToolContext
 
 NEW_PLACE = "(new, will be created in Gramps)"
 SKIPPED = "(already on this record, will be skipped)"
@@ -156,7 +160,8 @@ def _replaced(resolver: Resolver, p: Proposal, target: Target, group: Group) -> 
 
 def _add_event(resolver, cache, p, target, links, group) -> None:
     pl = p.payload
-    tag, on = pl["type"], f"EVENT {pl['type']}"
+    tag = pl["type"]
+    on = ("FAMILY EVENT " if group.kind == "FAMILY" else "EVENT ") + tag
     place = _place_text(resolver, target, target.new_place)
     label = ", ".join(x for x in (f"{tag} {pl.get('date') or ''}".strip(), place) if x)
     description = event_description(pl)
@@ -245,7 +250,9 @@ def plan_preview(resolver: Resolver, proposals: list[Proposal], links: CitationL
     for p in proposals:
         group = _group(resolver, p, groups)
         try:
-            target = resolver.resolve(p, {})
+            # a child apply creates in the same run does not exist yet, so there is nothing to resolve
+            new_child = p.operation == "link_child" and p.payload["child_id"].startswith("proposal:")
+            target = None if new_child else resolver.resolve(p, {})
             _BUILDERS[p.operation](resolver, cache, p, target, links, group)
         except Stale as exc:
             group.own.append(Item("other", group.kind, _one_line(p), p.id, [f"stale: {exc}"]))
@@ -304,3 +311,23 @@ def render_preview(name: str, groups: list[Group]) -> str:
         out += _rows(group.own, "")
         out.append("")
     return "\n".join(out)
+
+
+class PreviewUnavailable(Exception):
+    """Gramps Web could not be read, so the preview cannot show what is already there."""
+
+
+def build_preview(ctx: ToolContext, analysis: Analysis, proposals: list[Proposal],
+                  transport: httpx.BaseTransport | None = None) -> str:
+    """The preview text of `proposals`, read from Gramps Web (read-only); PreviewUnavailable when it cannot be read."""
+    try:
+        client = open_client(ctx.kb, analysis.ged_file, transport)
+    except (GrampsError, CredentialsMissing, httpx.HTTPError) as exc:
+        raise PreviewUnavailable(str(exc)) from exc
+    with client:
+        try:
+            resolver = Resolver(client, ctx.kb.settings.gramps_document_source)
+            groups = plan_preview(resolver, proposals, CitationLinks(ctx.kb.settings, ctx.kb.root))
+        except (GrampsError, httpx.HTTPError) as exc:
+            raise PreviewUnavailable(str(exc)) from exc
+    return render_preview(analysis.name, groups)

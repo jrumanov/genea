@@ -8,6 +8,7 @@ import typer
 from rich.markup import escape
 
 from genea.analysis.apply import ApplyResult, Plan, apply_analysis, prepare, snapshot_only, undo_proposal
+from genea.analysis.preview import PreviewUnavailable, build_preview
 from genea.changes.export import describe_operation
 from genea.cli import common
 from genea.cli.app import analysis_app, app, gramps_app
@@ -98,6 +99,18 @@ def _print_plan(plan: Plan) -> None:
         console.print(f"  Evidence: {escape(', '.join(s.cite() for s in p.sources) or 'no sources')}")
 
 
+def _print_preview(ctx: typer.Context, plan: Plan) -> None:
+    """The preview grouped by record; the plain list when Gramps Web cannot be read."""
+    console = common.console
+    try:
+        text = _with_tools(ctx, lambda tools: build_preview(tools, plan.analysis, plan.proposals, TRANSPORT))
+    except PreviewUnavailable as exc:
+        console.print(escape(f"Preview unavailable (Gramps Web not reachable): {exc}"))
+        _print_plan(plan)
+        return
+    console.print(escape(text), highlight=False)
+
+
 def _print_result(result: ApplyResult) -> None:
     console = common.console
     console.print(escape(result.message))
@@ -116,7 +129,7 @@ def apply(ctx: typer.Context, name: str,
           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
     """Write the active proposals to Gramps Web, re-export it and open one PR with the real export."""
     plan = _with_tools(ctx, lambda tools: prepare(tools, name, proposal or None, RUNNER))
-    _print_plan(plan)
+    _print_preview(ctx, plan)
     if dry_run:
         return
     if not yes and not typer.confirm(f"Write {len(plan.proposals)} change(s) to Gramps Web?"):

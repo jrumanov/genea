@@ -271,3 +271,16 @@ def test_render_lists_warnings_once_at_top():
 def test_render_has_no_problems_section_without_flags():
     group = Group("PERSON", "I1", "Jan Weiss (I1)", [], [Item("note", "PERSON", "t", "p-1")])
     assert "## Problems" not in render_preview("a", [group])
+
+
+def test_link_child_to_a_person_apply_will_create_is_not_flagged_stale(resolver):
+    p = proposal("link_child", {"family_id": f"{GED}#@F1@", "child_id": "proposal:p-9"})
+    g = one_group(resolver, p)
+    assert [(i.kind, i.text, i.flags) for i in g.own] == [("change", "+ child (new person of p-9)", [])]
+
+
+def test_new_family_event_is_labelled_as_a_family_event(resolver):
+    p = proposal("add_event", {"family_id": f"{GED}#@F1@", "type": "MARR", "date": "1900", "place": "Brno"})
+    g = one_group(resolver, p)
+    assert g.kind == "FAMILY"
+    assert {i.on for i in g.events[0].items} == {"FAMILY EVENT MARR"}

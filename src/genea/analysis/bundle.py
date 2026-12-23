@@ -1,5 +1,8 @@
 """The review file: one plain-text Markdown file per analysis showing exactly what apply would write.
 
+It is the preview grouped by person or family (see genea.analysis.preview), read from Gramps Web; when Gramps Web
+cannot be read it falls back to the list of proposals grouped by kind that render_review draws.
+
 It is only read by the user (in Claude or an editor); nothing reads it back. Decisions and note kinds are set with
 `genea analysis decide` and `genea analysis kind`.
 """
@@ -8,12 +11,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
+
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal
+from genea.analysis.preview import PreviewUnavailable, build_preview
 from genea.analysis.sourcenote import citation_page, event_description, note_text, superseded_text
 from genea.changes.export import describe_operation
 from genea.tools.base import ToolContext
 
+OFFLINE_NOTICE = "Preview unavailable (Gramps Web not reachable): showing the proposals only."
 SECTIONS = ("Events", "Residences", "Notes", "Conflicts", "Leads", "Other")
 DECISIONS = ("keep", "replace", "both")
 
@@ -68,8 +75,15 @@ def render_review(analysis: Analysis, document_source: str = "Genea") -> str:
     return "\n".join(out)
 
 
-def write_review(ctx: ToolContext, name: str) -> Path:
+def write_review(ctx: ToolContext, name: str, transport: httpx.BaseTransport | None = None) -> Path:
     """Write review.md in the analysis folder and return its path."""
     path = store.analysis_dir(ctx.kb, name) / "review.md"
-    store.write_atomic(path, render_review(store.load(ctx.kb, name), ctx.kb.settings.gramps_document_source))
+    analysis = store.load(ctx.kb, name)
+    active = [p for p in analysis.proposals if p.status == "active"]
+    plain = render_review(analysis, ctx.kb.settings.gramps_document_source)
+    try:
+        text = build_preview(ctx, analysis, active, transport) if active else plain
+    except PreviewUnavailable:
+        text = OFFLINE_NOTICE + "\n\n" + plain
+    store.write_atomic(path, text)
     return path
