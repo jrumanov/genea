@@ -11,8 +11,10 @@ from genea.gramps.client import GrampsClient
 from genea.gramps.dates import same_date, to_gramps_date
 from genea.ingest.gedcom.dates import MONTHS
 
-# GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is not matched
+# GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is written as
+# "Unknown" and the proposal's description says what the event was
 TAG_TO_GRAMPS = {
+    "EVEN": "Unknown",
     "BIRT": "Birth", "CHR": "Christening", "BAPM": "Baptism", "DEAT": "Death", "BURI": "Burial",
     "CREM": "Cremation", "ADOP": "Adopted", "RESI": "Residence", "OCCU": "Occupation", "EDUC": "Education",
     "EMIG": "Emigration", "IMMI": "Immigration", "NATU": "Naturalization", "CENS": "Census",

@@ -50,7 +50,8 @@ def test_gramps_id():
 
 
 def test_tag_map_covers_individual_events():
-    assert INDIVIDUAL_EVENT_TAGS - set(TAG_TO_GRAMPS) == {"EVEN"}
+    assert INDIVIDUAL_EVENT_TAGS - set(TAG_TO_GRAMPS) == set()
+    assert TAG_TO_GRAMPS["EVEN"] == "Unknown"
 
 
 def test_update_event_target(resolver):

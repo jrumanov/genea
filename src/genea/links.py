@@ -73,14 +73,15 @@ class CitationLinks:
         return None
 
     def _images(self, stem: Path) -> list[tuple[str, Path]]:
-        """The image of a document: the file of the same name, else its scanned sides (name_a1.jpg, name_a2.jpg)."""
+        """The image of a document: the file of the same name, else its scanned sides (namea1.jpg, name_a1.jpg,
+        name-a1.jpg, then a2, ...)."""
         for ext in IMAGE_SUFFIXES:
             if (self.kb / stem.with_suffix(ext)).is_file():
                 return [("", stem.with_suffix(ext))]
         folder = self.kb / stem.parent
         if not folder.is_dir():
             return []
-        side = re.compile(rf"^{re.escape(stem.name)}_?a(\d+){_IMAGE_EXT}$", re.I)
+        side = re.compile(rf"^{re.escape(stem.name)}[-_]?a(\d+){_IMAGE_EXT}$", re.I)
         found = sorted(((int(m.group(1)), f.name) for f in folder.iterdir() if (m := side.match(f.name))))
         sides = [(f" a{n}", stem.parent / name) for n, name in found]
         return sides if len(sides) > 1 else [("", path) for _, path in sides]

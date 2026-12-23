@@ -53,6 +53,16 @@ def test_sides_named_without_an_underscore_are_found_too(tmp_path):
     assert seen == ["a1.jpg", "a2.jpg"]
 
 
+def test_sides_named_with_a_hyphen_are_found_too(tmp_path):
+    stem = "Deni/03 documents/1940/1940_12_18-Haritzove_Taichy-scitaci_harok"
+    kb = make_kb(tmp_path, stem + ".md", stem + "-a1.jpg", stem + "-a2.jpg")
+    seen = []
+    cite = CitationLinks(settings(), kb, lookup=lambda p: seen.append(p[-6:]) or "x").cite(SourceRef(file=stem + ".md"))
+    assert seen == ["a1.jpg", "a2.jpg"]
+    assert cite.note.splitlines()[:2] == ["immich a1: https://immich.ts.net/photos/x",
+                                          "immich a2: https://immich.ts.net/photos/x"]
+
+
 def test_a_side_missing_in_immich_is_left_out(tmp_path):
     stem = "Deni/03 documents/x"
     kb = make_kb(tmp_path, stem + ".md", stem + "_a1.jpg", stem + "_a2.jpg")
