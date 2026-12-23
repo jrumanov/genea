@@ -23,13 +23,12 @@ from genea.links import Cite, CitationLinks, same_citation
 from genea.tools.base import ToolContext
 
 NEW_PLACE = "(new, will be created in Gramps)"
-SKIPPED = "(already on this record, will be skipped)"
-REUSED = "(document already cited in the tree, existing citation is reused)"
+SKIPPED = "(already on this record, nothing is written)"
 
 
 @dataclass
 class Item:
-    kind: Literal["event", "citation", "note", "place", "change", "other"]
+    kind: Literal["event", "citation", "reuse", "note", "place", "change", "other"]
     on: str  # what it hangs on: PERSON, FAMILY, EVENT BIRT, FAMILY EVENT MARR, PERSON (from note), CITATION, ...
     text: str
     proposal_id: str
@@ -53,24 +52,38 @@ class Group:
 
 
 class _Citations:
-    """What `write._shared_citation` needs of its writer: the client and the tree's citations, read once."""
+    """What `write._shared_citation` needs of its writer: the client and the tree's citations, read once; plus the
+    citations earlier proposals of this run create (apply re-reads the tree before each proposal, so it reuses them)."""
 
     def __init__(self, client: GrampsClient):
         self.client = client
         self.tree_citations: list[dict] | None = None
+        self.planned: list[tuple[str, str, Cite, str]] = []  # (document source, plain page, cite, proposal id)
 
 
-def citation_state(cache: _Citations, owner: dict | None, document_source: str | None, plain: str,
-                   cite: Cite) -> Literal["new", "reused", "skipped"]:
-    """What apply does with a Genea citation: the same two checks as write._cite."""
+def citation_state(cache: _Citations, owner: dict | None, document_source: str | None, plain: str, cite: Cite,
+                   proposal_id: str = "") -> tuple[Literal["new", "reused", "skipped", "planned"], str]:
+    """What apply does with a Genea citation and what it names: the same checks as write._cite, in the same order.
+
+    skipped: already on the record. reused: a citation of the tree, named by its Gramps id. planned: one an earlier
+    proposal of this run creates, named by that proposal. new: apply creates it (and the preview remembers it)."""
     if not document_source:
-        return "new"
+        return "new", ""
     for handle in (owner or {}).get("citation_list") or []:
         c, _ = cache.client.get("citations", handle)
         notes = [(cache.client.get("notes", n)[0].get("text") or {}).get("string", "") for n in c.get("note_list") or []]
         if c.get("source_handle") == document_source and same_citation(c.get("page") or "", notes, plain, cite):
-            return "skipped"
-    return "reused" if _shared_citation(cache, document_source, plain, cite) else "new"  # type: ignore[arg-type]
+            return "skipped", ""
+    if cache.tree_citations is None:
+        cache.tree_citations = cache.client.list_all("citations", "handle,gramps_id,source_handle,page,note_list")
+    if shared := _shared_citation(cache, document_source, plain, cite):  # type: ignore[arg-type]
+        gid = next((c.get("gramps_id") for c in cache.tree_citations if c["handle"] == shared), None)
+        return "reused", gid or shared
+    for source, page, planned_cite, pid in cache.planned:
+        if source == document_source and same_citation(planned_cite.page, [planned_cite.note or ""], plain, cite):
+            return "planned", pid
+    cache.planned.append((document_source, plain, cite, proposal_id))
+    return "new", ""
 
 
 def _person_title(obj: dict) -> str:
@@ -140,12 +153,15 @@ def _citations(resolver: Resolver, cache: _Citations, p: Proposal, target: Targe
         item = Item("citation", on, f"{resolver.document_source}: {cite.page}", p.id)
         if ref.file.endswith(".ged"):
             item.flags.append(f"tree reference in citation: {plain}")
-        state = citation_state(cache, owner, target.document_source, plain, cite)
+        state, ref_name = citation_state(cache, owner, target.document_source, plain, cite, p.id)
         out.append(item)
-        if state != "new":
-            item.text += " " + (SKIPPED if state == "skipped" else REUSED)
-        elif cite.note:
-            out.append(Item("note", "CITATION", cite.note, p.id))
+        if state == "new":
+            if cite.note:
+                out.append(Item("note", "CITATION", cite.note, p.id))
+            continue
+        item.kind = "reuse"
+        item.text += {"skipped": f" {SKIPPED}", "reused": f" → reuses citation {ref_name}",
+                      "planned": f" → reuses the citation {ref_name} creates"}[state]
     return out
 
 
@@ -198,7 +214,7 @@ def _add_source_citation(resolver, cache, p, target, links, group) -> None:
         items = [Item("citation", on, pl["source"] + (f", {page}" if page else ""), p.id)]
     if block is None:
         for item in items:
-            if item.kind == "citation":
+            if item.kind in ("citation", "reuse"):
                 item.flags.append(f"lands on the {group.kind.lower()}, not on an event; add event_type to attach "
                                   "it to one")
         group.own += items
@@ -261,8 +277,9 @@ def plan_preview(resolver: Resolver, proposals: list[Proposal], links: CitationL
     return list(groups.values())
 
 
-_COUNTED = (("event", "events"), ("place", "places"), ("citation", "citations"), ("note", "notes"))
-_MARK = {"change": "~", "other": "!"}
+_COUNTED = (("event", "+", "events"), ("place", "+", "places"), ("citation", "+", "citations"), ("note", "+", "notes"),
+            ("reuse", "=", "reused"))
+_MARK = {"change": "~", "other": "!", "reuse": "="}
 
 
 def _items(group: Group) -> list[Item]:
@@ -270,7 +287,7 @@ def _items(group: Group) -> list[Item]:
 
 
 def _counts(items: list[Item]) -> str:
-    parts = [f"+{sum(i.kind == kind for i in items)} {word}" for kind, word in _COUNTED]
+    parts = [f"{sign}{sum(i.kind == kind for i in items)} {word}" for kind, sign, word in _COUNTED]
     return ", ".join(parts + [f"~{sum(i.kind == 'change' for i in items)} changes"])
 
 
