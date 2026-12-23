@@ -78,6 +78,7 @@ class _Writer:
         self.links = links  # CitationLinks or None: pages without it are the plain KB citation
         self.objects: list[WrittenObject] = []
         self.originals: list[tuple[str, dict]] = []  # (kind, object as read before its first PUT)
+        self.tree_citations: list[dict] | None = None  # every citation of the tree, read once on first use
 
     def _transaction(self, kind: str, handle: str) -> int | None:
         try:
@@ -202,6 +203,24 @@ def _note(w: _Writer, text: str) -> str:
     return w.create("notes", {"_class": "Note", "text": {"_class": "StyledText", "string": text}})
 
 
+def _shared_citation(w: _Writer, source: str | None, plain: str, cite: Cite) -> str | None:
+    """Handle of a citation anywhere in the tree that already cites this document under the Genea source, or None.
+
+    One document gets one citation (and one note with its links), however many events and people it is cited on."""
+    if not source:
+        return None
+    if w.tree_citations is None:
+        w.tree_citations = w.client.list_all("citations", "handle,source_handle,page,note_list")
+    for c in w.tree_citations:
+        page = c.get("page") or ""
+        if c.get("source_handle") != source or page not in (plain, cite.page):
+            continue
+        notes = [(w.client.get("notes", n)[0].get("text") or {}).get("string", "") for n in c.get("note_list") or []]
+        if same_citation(page, notes, plain, cite):
+            return c["handle"]
+    return None
+
+
 def _cite(w: _Writer, t: Target, obj: dict) -> dict:
     """obj with one Genea citation per proposal source, skipping a document it already cites.
 
@@ -218,6 +237,11 @@ def _cite(w: _Writer, t: Target, obj: dict) -> dict:
         if any(src == t.document_source and same_citation(page, notes, plain, cite) for src, page, notes in have):
             continue
         have.append((t.document_source, cite.page, [cite.note or ""]))
+        shared = _shared_citation(w, t.document_source, plain, cite)
+        if shared:  # the document is already cited elsewhere in the tree: pin that citation (and its note) here too
+            if shared not in handles:
+                handles.append(shared)
+            continue
         citation = {"_class": "Citation", "source_handle": t.document_source, "page": cite.page}
         if cite.note:
             citation["note_list"] = [_note(w, cite.note)]

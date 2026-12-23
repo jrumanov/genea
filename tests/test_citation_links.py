@@ -1,3 +1,4 @@
+import pytest
 from genea.config import Settings
 from genea.links import Cite, CitationLinks, same_citation
 from genea.tools.models import SourceRef
@@ -36,6 +37,14 @@ def test_title_is_the_first_line_when_there_is_no_heading(tmp_path):
         "Litterae Baptismales (extract)"
 
 
+@pytest.mark.parametrize("head", ["Review status: NOT REVIEWED (machine)\n\nDoc type: death certificate\n"
+                                  "People: I0019 (other)\n\n| a | b |\n"])
+def test_title_skips_the_metadata_lines_and_falls_back_to_the_file_name(tmp_path, head):
+    kb = make_kb(tmp_path, MD, md_text=head)
+    assert CitationLinks(settings(), kb, lookup=lambda p: None).cite(SourceRef(file=MD)).page == \
+        "1870_02_06-novak_d039"
+
+
 def test_every_scanned_side_gets_its_own_immich_line_before_perlite(tmp_path):
     stem = "Deni/03 documents/1930/1930_12_02-Betliar_2"
     kb = make_kb(tmp_path, stem + ".md", stem + "_a1.jpg", stem + "_a2.jpg")
@@ -51,6 +60,16 @@ def test_sides_named_without_an_underscore_are_found_too(tmp_path):
     seen = []
     CitationLinks(settings(), kb, lookup=lambda p: seen.append(p[-6:]) or "x").cite(SourceRef(file=stem + ".md"))
     assert seen == ["a1.jpg", "a2.jpg"]
+
+
+def test_sides_named_with_a_hyphen_are_found_too(tmp_path):
+    stem = "Deni/03 documents/1940/1940_12_18-Haritzove_Taichy-scitaci_harok"
+    kb = make_kb(tmp_path, stem + ".md", stem + "-a1.jpg", stem + "-a2.jpg")
+    seen = []
+    cite = CitationLinks(settings(), kb, lookup=lambda p: seen.append(p[-6:]) or "x").cite(SourceRef(file=stem + ".md"))
+    assert seen == ["a1.jpg", "a2.jpg"]
+    assert cite.note.splitlines()[:2] == ["immich a1: https://immich.ts.net/photos/x",
+                                          "immich a2: https://immich.ts.net/photos/x"]
 
 
 def test_a_side_missing_in_immich_is_left_out(tmp_path):

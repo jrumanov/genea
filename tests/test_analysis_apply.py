@@ -10,6 +10,7 @@ from fixtures.fake_gramps import FakeGramps
 from genea.analysis import api, store
 from genea.gramps.write import write_proposal
 from genea.analysis.apply import apply_analysis, prepare, snapshot_only, undo_proposal, written_but_missing
+from genea.analysis.preview import PreviewUnavailable, build_preview
 from genea.gramps import snapshot
 from genea.gramps.dates import to_gramps_date
 from genea.index.embed import FakeEmbedder
@@ -764,6 +765,28 @@ def test_snapshot_pr_body_is_neutral(ctx, fake, run, prs):
     snapshot_only(ctx, GED, fake.transport, run)
     assert "The tree as it is in Gramps Web, changes not yet in main." in _body(prs)
     assert "no genea writes" not in _body(prs)
+
+
+def test_build_preview_reads_gramps_and_writes_nothing(ctx, fake):
+    name = _analysis(ctx)
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    analysis = store.load(ctx.kb, name)
+    text = build_preview(ctx, analysis, analysis.proposals, fake.transport)
+    assert text.startswith(f"# Genea preview: {name}")
+    assert "(in Gramps)" in text and "~ change on EVENT BIRT" in text
+    assert [r for r in fake.requests if r[0] in ("POST", "PUT") and "/api/token" not in str(r[1])] == []
+
+
+def test_build_preview_unreachable_raises_preview_unavailable(ctx):
+    name = _analysis(ctx)
+    _update(ctx, name, "@I3@", "2 JAN 1878")
+    analysis = store.load(ctx.kb, name)
+
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    with pytest.raises(PreviewUnavailable):
+        build_preview(ctx, analysis, analysis.proposals, httpx.MockTransport(down))
 
 
 def test_apply_says_when_immich_links_were_left_out(ctx, fake, run, monkeypatch):

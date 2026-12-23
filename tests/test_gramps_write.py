@@ -524,3 +524,28 @@ def test_genea_citation_goes_on_the_dated_event_with_the_document_as_page(client
     [handle] = fake.objects["events"]["r2"]["citation_list"]
     assert fake.objects["citations"][handle]["page"] == "docs/a.md"
     assert fake.objects["citations"][handle]["source_handle"] == "sg"
+
+
+def test_a_document_cited_on_two_objects_shares_one_citation_and_note(client, fake, log):
+    first = link()
+    first.sources = [SourceRef(file="docs/a.md")]
+    _link_with(client, first, log, _Links())  # cites docs/a.md on the family
+    second = update_birth()
+    second.id = "p-2"
+    second.sources = [SourceRef(file="docs/a.md")]
+    _link_with(client, second, log, _Links())  # the same document on the birth event
+    [handle] = fake.objects["citations"]
+    assert fake.objects["families"]["f1"]["citation_list"] == [handle]
+    assert fake.objects["events"]["e1"]["citation_list"] == [handle]
+    assert len(fake.objects["notes"]) == 1
+
+
+def test_a_different_document_still_gets_its_own_citation(client, fake, log):
+    first = link()
+    first.sources = [SourceRef(file="docs/a.md")]
+    _link_with(client, first, log, _Links())
+    second = update_birth()
+    second.id = "p-2"
+    second.sources = [SourceRef(file="docs/b.md")]
+    _link_with(client, second, log, _Links())
+    assert len(fake.objects["citations"]) == 2 and len(fake.objects["notes"]) == 2

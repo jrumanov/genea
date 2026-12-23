@@ -38,8 +38,9 @@ def test_apply_dry_run_writes_nothing(ctx, cli, fake):
     name, pid = _built(ctx)
     result = cli("analysis", "apply", name, "--dry-run")
     assert result.exit_code == 0, result.output
-    assert pid in result.output and "Update the event" in result.output and "Evidence:" in result.output
-    assert "@@" not in result.output
+    assert "# Genea preview:" in result.output and "## PERSON" in result.output
+    assert f"[{pid}]" in result.output and "~ change on EVENT BIRT" in result.output
+    assert "Evidence:" not in result.output and "@@" not in result.output
     assert _writes(fake) == []
 
 
@@ -49,6 +50,27 @@ def test_apply_needs_confirmation(ctx, cli, fake):
     assert "Write 1 change(s) to Gramps Web?" in result.output
     assert _writes(fake) == []
     assert store.load(ctx.kb, name).proposals[0].status == "active"
+
+
+def test_apply_asks_after_the_preview(ctx, cli, fake):
+    name, pid = _built(ctx)
+    result = cli("analysis", "apply", name, input="n\n")
+    assert result.exit_code == 1
+    assert result.output.index("# Genea preview:") < result.output.index("Write 1 change(s) to Gramps Web?")
+    assert "Nothing was written." in result.output and _writes(fake) == []
+
+
+def test_apply_falls_back_to_the_list_when_gramps_is_unreachable(ctx, cli, monkeypatch):
+    import httpx
+
+    name, pid = _built(ctx)
+
+    def down(request):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", httpx.MockTransport(down))
+    result = cli("analysis", "apply", name, "--dry-run")
+    assert "Preview unavailable" in result.output and pid in result.output and "Evidence:" in result.output
 
 
 def test_apply_yes_prints_pr(ctx, cli, fake):
@@ -139,7 +161,7 @@ def test_review_prints_the_file_and_opens_no_pr(ctx, cli, fake, prs):
     _update(ctx, name, "@I3@", "2 JAN 1878")
     result = cli("analysis", "review", name)
     assert result.exit_code == 0, result.output
-    assert "### p-1" in result.output and PR_URL not in result.output
+    assert "# Genea preview:" in result.output and "[p-1]" in result.output and PR_URL not in result.output
     assert prs == [] and _writes(fake) == []
     assert (store.analysis_dir(ctx.kb, name) / "review.md").is_file()
 

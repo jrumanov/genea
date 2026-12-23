@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from genea.analysis.models import Proposal
@@ -11,8 +12,10 @@ from genea.gramps.client import GrampsClient
 from genea.gramps.dates import same_date, to_gramps_date
 from genea.ingest.gedcom.dates import MONTHS
 
-# GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is not matched
+# GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is written as
+# "Unknown" and the proposal's description says what the event was
 TAG_TO_GRAMPS = {
+    "EVEN": "Unknown",
     "BIRT": "Birth", "CHR": "Christening", "BAPM": "Baptism", "DEAT": "Death", "BURI": "Burial",
     "CREM": "Cremation", "ADOP": "Adopted", "RESI": "Residence", "OCCU": "Occupation", "EDUC": "Education",
     "EMIG": "Emigration", "IMMI": "Immigration", "NATU": "Naturalization", "CENS": "Census",
@@ -98,6 +101,11 @@ def _profile_date_matches(value, raw: str | None) -> bool:
     if want["modifier"] or want["quality"] or want["calendar"]:
         return False  # an exact ISO date never shows a modified, estimated or Julian date
     return [int(g or 0) for g in (iso.group(3), iso.group(2), iso.group(1))] == want["dateval"][:3]
+
+
+def _fold(text: str) -> str:
+    """casefolded text without combining marks, to tell 'Trencin' from 'Trenčín' as the same name."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).casefold()
 
 
 class Resolver:
@@ -189,6 +197,27 @@ class Resolver:
         if event.get("description"):
             text += f" ({event['description']})"
         return text
+
+    def owner_of(self, payload: dict) -> tuple[str, dict]:
+        """("PERSON" | "FAMILY", the object) of the person_id or family_id in a payload; Stale when it is gone."""
+        _, kind, owner, _ = self._owner(payload)
+        return ("FAMILY" if kind == "families" else "PERSON"), owner
+
+    def describe_event(self, event: dict) -> str:
+        return self._show_event(event)
+
+    def place_label(self, handle: str) -> str:
+        """'name (gramps id)' of a place."""
+        for place in self.places:
+            if place.get("handle") == handle:
+                return f"{(place.get('profile') or {}).get('name') or handle} ({place.get('gramps_id')})"
+        return handle
+
+    def similar_places(self, title: str) -> list[str]:
+        """'name (gramps id)' of the places whose name equals `title` apart from case and diacritics, not exactly."""
+        key = _fold(title)
+        return [f"{name} ({p.get('gramps_id')})" for p in self.places
+                if (name := (p.get("profile") or {}).get("name")) and name != title and _fold(name) == key]
 
     def resolve(self, p: Proposal, new_people: dict[str, str]) -> Target:
         """Raise Stale if Gramps changed since the proposal, ValueError if it cannot be written at all."""
