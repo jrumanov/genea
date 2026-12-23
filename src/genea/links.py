@@ -38,6 +38,9 @@ def same_citation(existing_page: str, existing_notes: list[str], plain: str, cit
     return existing_page == plain or bool(stored & _urls(cite.note))
 
 
+_META = ("Review status:", "Doc type:", "People:")  # the lines every extracted .md carries before its text
+
+
 class CitationLinks:
     def __init__(self, settings: Settings, kb_root: Path, lookup: Callable[[str], str | None] | None = None):
         self.s, self.kb = settings, Path(kb_root)
@@ -63,14 +66,21 @@ class CitationLinks:
         return Cite(self._title(md) or plain if has_md else plain, "\n".join(lines))
 
     def _title(self, md: Path) -> str | None:
-        """The heading of the .md, or its first line."""
+        """The heading of the .md, or its first line; a file that starts with a metadata line, a table or an image
+        note has no title line, so it is titled by its file name."""
         try:
             for line in (self.kb / md).read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    return line.lstrip("#").strip() or None
+                text = line.strip()
+                if not text:
+                    continue
+                if text.startswith(_META):
+                    continue  # the metadata block sits above the text in some files, below the title in others
+                break
+            else:
+                return md.stem
         except OSError:
-            pass
-        return None
+            return None
+        return md.stem if text.startswith(("|", "*[", "[")) else text.lstrip("#").strip() or md.stem
 
     def _images(self, stem: Path) -> list[tuple[str, Path]]:
         """The image of a document: the file of the same name, else its scanned sides (namea1.jpg, name_a1.jpg,

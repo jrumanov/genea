@@ -1,3 +1,4 @@
+import pytest
 from genea.config import Settings
 from genea.links import Cite, CitationLinks, same_citation
 from genea.tools.models import SourceRef
@@ -34,6 +35,14 @@ def test_title_is_the_first_line_when_there_is_no_heading(tmp_path):
     kb = make_kb(tmp_path, MD, md_text="Litterae Baptismales (extract)\n\nReview status: x\n")
     assert CitationLinks(settings(), kb, lookup=lambda p: None).cite(SourceRef(file=MD)).page == \
         "Litterae Baptismales (extract)"
+
+
+@pytest.mark.parametrize("head", ["Review status: NOT REVIEWED (machine)\n\nDoc type: death certificate\n"
+                                  "People: I0019 (other)\n\n| a | b |\n"])
+def test_title_skips_the_metadata_lines_and_falls_back_to_the_file_name(tmp_path, head):
+    kb = make_kb(tmp_path, MD, md_text=head)
+    assert CitationLinks(settings(), kb, lookup=lambda p: None).cite(SourceRef(file=MD)).page == \
+        "1870_02_06-novak_d039"
 
 
 def test_every_scanned_side_gets_its_own_immich_line_before_perlite(tmp_path):
