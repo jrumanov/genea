@@ -130,3 +130,74 @@ def test_same_citation_without_links_compares_the_page():
     plain = Cite("a/b.md", None)
     assert same_citation("a/b.md", [], "a/b.md", plain)
     assert not same_citation("c.md", [], "a/b.md", plain)
+
+
+class _Reply:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        import json
+        return json.dumps(self.payload).encode()
+
+
+def _http(monkeypatch, behaviour):
+    """Replace urlopen: behaviour(url) returns a payload or raises."""
+    import urllib.request
+    seen = []
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        return _Reply(behaviour(req.full_url))
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return seen
+
+
+def _key(tmp_path):
+    key = tmp_path / "key"
+    key.write_text("secret\n")
+    return str(key)
+
+
+def test_lookup_falls_back_to_the_remote_address(tmp_path, monkeypatch):
+    import urllib.error
+
+    def reply(url):
+        if url.startswith("http://pi"):
+            raise urllib.error.URLError("getaddrinfo failed")
+        return {"assets": {"items": [{"id": "remote-id"}]}}
+
+    seen = _http(monkeypatch, reply)
+    kb = make_kb(tmp_path, MD, MD[:-3] + ".jpg")
+    cite = CitationLinks(settings(immich_key_file=_key(tmp_path)), kb).cite(SourceRef(file=MD))
+    assert cite.note.splitlines()[0] == "immich: https://immich.ts.net/photos/remote-id"
+    assert seen == ["http://pi:2283/api/search/metadata", "https://immich.ts.net/api/search/metadata"]
+
+
+def test_unreachable_immich_is_reported_not_silent(tmp_path, monkeypatch):
+    import urllib.error
+
+    def down(url):
+        raise urllib.error.URLError("getaddrinfo failed")
+
+    _http(monkeypatch, down)
+    kb = make_kb(tmp_path, MD, MD[:-3] + ".jpg")
+    links = CitationLinks(settings(immich_key_file=_key(tmp_path)), kb)
+    assert "immich" not in links.cite(SourceRef(file=MD)).note
+    [warning] = links.warnings()
+    assert "could not be reached" in warning and "1870_02_06-novak_d039" in warning
+
+
+def test_a_document_not_in_immich_yet_is_reported(tmp_path):
+    kb = make_kb(tmp_path, MD, MD[:-3] + ".jpg")
+    links = CitationLinks(settings(), kb, lookup=lambda p: None)
+    links.cite(SourceRef(file=MD))
+    [warning] = links.warnings()
+    assert "Not in Immich" in warning and "1870_02_06-novak_d039" in warning

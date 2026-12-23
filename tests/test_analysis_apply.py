@@ -787,3 +787,24 @@ def test_build_preview_unreachable_raises_preview_unavailable(ctx):
 
     with pytest.raises(PreviewUnavailable):
         build_preview(ctx, analysis, analysis.proposals, httpx.MockTransport(down))
+
+
+def test_apply_says_when_immich_links_were_left_out(ctx, fake, run, monkeypatch):
+    from dataclasses import replace as _replace
+    from genea.links import CitationLinks as _Links
+    root = ctx.kb.root
+    (root / "docs" / "zapis.md").write_text("# Zápis\n", encoding="utf-8")
+    (root / "docs" / "zapis.jpg").write_bytes(b"x")
+    object.__setattr__(ctx.kb, "settings", _replace(ctx.kb.settings, immich_url_remote="https://immich.ts.net",
+                                                    perlite_url_remote="https://perlite.ts.net"))
+
+    def down(self, path):
+        raise OSError("down")
+
+    monkeypatch.setattr(_Links, "_immich_lookup", down)
+    name = _analysis(ctx)
+    api.propose(ctx, name, "add_note", {"person_id": f"{GED}#@I3@", "text": "Poznámka"}, CITE, "why")
+    api.build_iteration(ctx, name)
+    result = _apply(ctx, name, fake, run)
+    assert result.written == ["p-1"]
+    assert "could not be reached" in result.message and "docs/zapis" in result.message

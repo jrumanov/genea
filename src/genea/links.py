@@ -46,6 +46,8 @@ class CitationLinks:
         self.s, self.kb = settings, Path(kb_root)
         self.lookup = lookup or self._immich_lookup
         self._assets: dict[str, str | None] = {}
+        self._unreachable: list[str] = []  # images whose lookup failed
+        self._missing: list[str] = []  # images Immich does not know (yet)
 
     def cite(self, ref: SourceRef) -> Cite:
         plain = citation_page(ref)
@@ -108,16 +110,39 @@ class CitationLinks:
                 self._assets[path] = self.lookup(path)
             except Exception:
                 self._assets[path] = None
+                self._unreachable.append(image.as_posix())
+            else:
+                if self._assets[path] is None:
+                    self._missing.append(image.as_posix())
         return self._assets[path]
 
+    def warnings(self) -> list[str]:
+        """What was left out of the citations, so that it is not lost silently."""
+        out = []
+        if self._unreachable:
+            out.append("Immich could not be reached, so these images have no Immich link: "
+                       + ", ".join(self._unreachable))
+        if self._missing:
+            out.append("Not in Immich (yet), so these images have no Immich link: " + ", ".join(self._missing))
+        return out
+
     def _immich_lookup(self, path: str) -> str | None:
-        if not (self.s.immich_url and self.s.immich_key_file):
+        """The asset id of an image: the local address first, then the remote one."""
+        bases = list(dict.fromkeys(u.rstrip("/") for u in (self.s.immich_url, self.s.immich_url_remote) if u))
+        if not (bases and self.s.immich_key_file):
             return None
         key = Path(self.s.immich_key_file).read_text(encoding="utf-8").strip()
-        req = urllib.request.Request(
-            self.s.immich_url.rstrip("/") + "/api/search/metadata",
-            data=json.dumps({"originalPath": path, "size": 1}).encode(),
-            headers={"x-api-key": key, "Content-Type": "application/json", "Accept": "application/json"})
-        with urllib.request.urlopen(req, timeout=15) as r:
-            items = json.load(r)["assets"]["items"]
-        return items[0]["id"] if items else None
+        error: OSError | None = None
+        for base in bases:
+            req = urllib.request.Request(
+                base + "/api/search/metadata",
+                data=json.dumps({"originalPath": path, "size": 1}).encode(),
+                headers={"x-api-key": key, "Content-Type": "application/json", "Accept": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    items = json.load(r)["assets"]["items"]
+            except OSError as exc:  # unreachable here: try the next address
+                error = exc
+                continue
+            return items[0]["id"] if items else None
+        raise error
