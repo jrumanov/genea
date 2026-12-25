@@ -23,6 +23,7 @@ class TreeScope(BaseModel):
     person: dict
     families: list[str]
     events: list[ScopeEvent]
+    changes: dict[str, int] = {}  # "person" and spouse-family ids -> their `change`, checked again by apply
 
 
 def date_text(gramps_date: dict | None) -> str:
@@ -66,9 +67,11 @@ def read_scope(client: GrampsClient, person_gid: str) -> TreeScope:
             "name": f"{prof.get('name_given', '')} {prof.get('name_surname', '')}".strip(),
             "birth": (prof.get("birth") or {}).get("date", ""), "death": (prof.get("death") or {}).get("date", "")}
     events = _events(client, person, "person:")
+    changes = {"person": int(person.get("change") or 0)}
     families = []
     for fh in person.get("family_list") or []:  # spouse families only, never parent_family_list
         fam, _ = client.get("families", fh)
         families.append(fam["gramps_id"])
+        changes[fam["gramps_id"]] = int(fam.get("change") or 0)
         events += _events(client, fam, f"family:{fam['gramps_id']}:")
-    return TreeScope(person=info, families=families, events=events)
+    return TreeScope(person=info, families=families, events=events, changes=changes)
