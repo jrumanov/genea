@@ -91,6 +91,13 @@ def test_update_and_delete(client, fake):
     assert h not in fake.objects["events"]
 
 
+def test_latest_transaction_returns_transaction_id(fake, client):
+    fake.seed_transaction("Remove Family", [("Family", "fOTHER")] * 3)  # transaction 1, positions 1..3
+    handle = client.create("notes", {"text": {"string": "x"}})[0]["handle"]  # transaction 2, position 1
+    assert client.latest_transaction("Note", handle) == 2
+    assert client.transaction(2)["changes"][0]["obj_handle"] == handle
+
+
 def test_latest_transaction_and_undo(client, fake):
     handle = client.create("events", {"description": "made"})[0]["handle"]
     tid = client.latest_transaction("Event", handle)
