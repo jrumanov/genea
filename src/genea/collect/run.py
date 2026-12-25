@@ -1,0 +1,259 @@
+"""`genea analysis collect`: one resumable step over the analysis folder.
+
+Layout of .genea/analyses/<name>/: documents.json (step 1-2), scope.json (the tree as read), jobs/NNN.json (one
+per document, for a Claude reader), readings/NNN.json (the validated answers), analysis.json (the proposals).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import httpx
+
+from genea.analysis import store
+from genea.analysis.models import Analysis, Proposal, ScopeSpec
+from genea.analysis.preview import render_preview
+from genea.collect.build import ExistingCitations, build_proposals
+from genea.collect.preview import collect_preview
+from genea.collect.reading import Job, Reading, validate_reading
+from genea.collect.scope import TreeScope, read_scope
+from genea.collect.select import SelectedDoc, select_documents
+from genea.collect.stale import stale_readings
+from genea.gramps.client import GrampsClient, GrampsError, open_client
+from genea.gramps.credentials import CredentialsMissing
+from genea.kb import KnowledgeBase
+from genea.links import CitationLinks
+from genea.tools.base import ToolError
+
+_GID = re.compile(r"^[A-Za-z]+\d+$")
+
+
+@dataclass
+class StepResult:
+    name: str
+    state: str  # "jobs" (steps 1-2 done), "waiting" (readings missing), "preview" (proposals built)
+    lines: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)  # job files without a valid reading
+    preview: str | None = None
+
+
+def parse_person(kb: KnowledgeBase, person: str, ged_file: str | None) -> tuple[str, str]:
+    """(ged file, Gramps id) from 'I0386' or 'tree.ged#@I0386@' and --tree."""
+    if "#" in person:
+        ged, xref = person.rsplit("#", 1)
+        if ged_file and ged_file != ged:
+            raise ToolError(f"{person} is in {ged}, not in --tree {ged_file}.")
+        ged_file, person = ged, xref.strip("@")
+    if not _GID.match(person):
+        raise ToolError(f"Not a person id: {person!r}; give a Gramps id like I0386 or tree.ged#@I0386@.")
+    if ged_file is None:
+        trees = sorted(kb.settings.gramps_web_trees)
+        if len(trees) != 1:
+            raise ToolError("Give the tree with --tree; the KB config maps "
+                            f"{len(trees)} trees ({', '.join(trees) or 'none'}).")
+        ged_file = trees[0]
+    return ged_file, person
+
+
+def run_name(kb: KnowledgeBase, ged_file: str, gid: str) -> str:
+    """The open (not yet applied) collect run of this person, else a new name."""
+    stem = re.sub(r"[^\w.-]", "_", Path(ged_file).stem)
+    base = f"{stem}-collect-{gid}"
+    n, name = 1, base
+    while store.exists(kb, name) or (store.analysis_dir(kb, name) / "documents.json").is_file():
+        if store.exists(kb, name):
+            a = store.load(kb, name)
+            if a.ged_file == ged_file and a.transaction is None:
+                return name
+        elif _documents_ged(kb, name) == ged_file:
+            return name
+        n += 1
+        name = f"{base}-{n}"
+    return name
+
+
+def _documents_ged(kb: KnowledgeBase, name: str) -> str | None:
+    try:
+        return json.loads((store.analysis_dir(kb, name) / "documents.json").read_text(encoding="utf-8"))["ged_file"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _client(kb: KnowledgeBase, ged_file: str, transport: httpx.BaseTransport | None) -> GrampsClient:
+    try:
+        return open_client(kb, ged_file, transport)
+    except (GrampsError, CredentialsMissing) as exc:
+        raise ToolError(f"Gramps Web cannot be read: {exc}") from exc
+
+
+def _read_scope(client: GrampsClient, gid: str) -> TreeScope:
+    try:
+        return read_scope(client, gid)
+    except GrampsError as exc:
+        raise ToolError(f"Gramps Web cannot be read: {exc}") from exc
+
+
+def _docs(folder: Path) -> list[SelectedDoc]:
+    data = json.loads((folder / "documents.json").read_text(encoding="utf-8"))
+    return [SelectedDoc(d["path"], d["roles"], d["families"], d["title"], [tuple(i) for i in d["images"]],
+                        d["perlite"]) for d in data["documents"]]
+
+
+def _job_name(i: int) -> str:
+    return f"{i:03d}.json"
+
+
+def _write_job(kb: KnowledgeBase, folder: Path, i: int, doc: SelectedDoc, scope: TreeScope) -> None:
+    text = (kb.root / doc.path).read_text(encoding="utf-8", errors="replace")
+    job = Job(doc=asdict(doc), text=text, scope=scope)
+    store.write_atomic(folder / "jobs" / _job_name(i), job.model_dump_json(indent=2))
+
+
+def load_job(folder: Path, file_name: str) -> Job:
+    return Job.model_validate_json((folder / "jobs" / file_name).read_text(encoding="utf-8"))
+
+
+def _first_run(kb: KnowledgeBase, folder: Path, name: str, ged_file: str, scope: TreeScope) -> StepResult:
+    sel = select_documents(kb, ged_file, scope.person["gramps_id"], scope.families)
+    store.write_atomic(folder / "scope.json", scope.model_dump_json(indent=2))
+    for i, doc in enumerate(sel.docs, 1):
+        _write_job(kb, folder, i, doc, scope)
+    store.write_atomic(folder / "documents.json", json.dumps(
+        {"ged_file": ged_file, "person": scope.person["gramps_id"], "documents": [asdict(d) for d in sel.docs],
+         "other_tree": sel.other_tree, "no_block": sel.no_block, "excluded": sel.excluded, "errors": sel.errors},
+        ensure_ascii=False, indent=2))
+    lines = [(f"{name}: {len(sel.docs)} selected, {sel.other_tree} other tree, {sel.no_block} no block, "
+              f"{sel.excluded} excluded, {len(sel.errors)} errors")]
+    lines += [f"  {e}" for e in sel.errors]
+    lines.append(f"Jobs: {kb.rel(folder / 'jobs')}")
+    lines.append("Read the jobs, then run collect again.")
+    return StepResult(name=name, state="jobs", lines=lines)
+
+
+def _readings(folder: Path, count: int) -> tuple[dict[int, Reading], list[str]]:
+    """Valid readings by job number, and the job files without one (an invalid reading file stays on disk and counts as missing)."""
+    found, missing = {}, []
+    for i in range(1, count + 1):
+        path = folder / "readings" / _job_name(i)
+        reading = None
+        if path.is_file():
+            reading, _ = validate_reading(path.read_text(encoding="utf-8"), load_job(folder, _job_name(i)))
+        if reading is None:
+            missing.append(_job_name(i))
+        else:
+            found[i] = reading
+    return found, missing
+
+
+def _waiting(name: str, missing: list[str], head: list[str] | None = None) -> StepResult:
+    lines = [*(head or []), f"{len(missing)} job(s) without a reading: {', '.join(missing)}",
+             "Read them, store each with `genea analysis reading`, then run collect again."]
+    return StepResult(name=name, state="waiting", lines=lines, missing=missing)
+
+
+def _carry_edits(old: list[Proposal], new: list[Proposal]) -> None:
+    """Withdrawals and note kinds the user set survive a rebuild of the same proposal."""
+    def key(p: Proposal) -> str:
+        return json.dumps([p.operation, {k: v for k, v in p.payload.items() if k != "kind"}], sort_keys=True)
+
+    by_key = {key(p): p for p in old}
+    for p in new:
+        if (prev := by_key.get(key(p))) is not None:
+            if prev.status == "withdrawn":
+                p.status = "withdrawn"
+            if p.operation == "add_note" and "kind" in prev.payload:
+                p.payload["kind"] = prev.payload["kind"]
+
+
+def _person_notes(client: GrampsClient, scope: TreeScope) -> list[str]:
+    person, _ = client.get("people", scope.person["handle"])
+    out = []
+    for handle in person.get("note_list") or []:
+        note, _ = client.get("notes", handle)
+        out.append((note.get("text") or {}).get("string", ""))
+    return out
+
+
+def collect_step(kb: KnowledgeBase, person: str, ged_file: str | None,
+                 transport: httpx.BaseTransport | None = None) -> StepResult:
+    ged_file, gid = parse_person(kb, person, ged_file)
+    name = run_name(kb, ged_file, gid)
+    folder = store.analysis_dir(kb, name)
+    with _client(kb, ged_file, transport) as client:
+        now = _read_scope(client, gid)
+        if not (folder / "documents.json").is_file():
+            return _first_run(kb, folder, name, ged_file, now)
+        docs = _docs(folder)
+        found, missing = _readings(folder, len(docs))
+        if missing:
+            return _waiting(name, missing)
+        old = TreeScope.model_validate_json((folder / "scope.json").read_text(encoding="utf-8"))
+        stale = set(stale_readings(old, now, list(found.values())))
+        store.write_atomic(folder / "scope.json", now.model_dump_json(indent=2))
+        for i, doc in enumerate(docs, 1):  # the jobs carry the tree as it is now
+            _write_job(kb, folder, i, doc, now)
+        if stale:
+            redo = [_job_name(i) for i, r in found.items() if r.doc in stale]
+            for file_name in redo:
+                (folder / "readings" / file_name).unlink()
+            return _waiting(name, redo, [(f"The tree changed since {len(redo)} reading(s) were made; they were "
+                                          "deleted and must be read again.")])
+        try:
+            existing = ExistingCitations.from_tree(client)
+            notes = _person_notes(client, now)
+        except GrampsError as exc:
+            raise ToolError(f"Gramps Web cannot be read: {exc}") from exc
+    readings = [found[i] for i in sorted(found)]
+    proposals = build_proposals(now, docs, readings, existing, notes, CitationLinks(kb.settings, kb.root))
+    stamp = store.now()
+    prev = store.load(kb, name) if store.exists(kb, name) else None
+    if prev is not None:
+        _carry_edits(prev.proposals, proposals)
+    analysis = Analysis(name=name, scope=ScopeSpec(kind="person", id=f"{ged_file}#@{gid}@"), ged_file=ged_file,
+                        base_hash="", index_state="collect", created=prev.created if prev else stamp, updated=stamp,
+                        people=[f"{ged_file}#@{gid}@"], proposals=proposals, kind="collect", person=gid)
+    store.save(kb, analysis)
+    return StepResult(name=name, state="preview", preview=preview_text(kb, name, existing))
+
+
+def preview_text(kb: KnowledgeBase, name: str, existing: ExistingCitations | None = None) -> str:
+    """The grouped preview of the active proposals of a collect run."""
+    from genea.collect.apply import (
+        load_scope,  # apply imports the analysis helpers; keep this module light
+    )
+
+    analysis = store.load(kb, name)
+    scope = load_scope(kb, name)
+    active = [p for p in analysis.proposals if p.status == "active"]
+    return render_preview(name, collect_preview(scope, active, existing or ExistingCitations({})))
+
+
+def store_reading(kb: KnowledgeBase, name: str, raw: str, file_name: str | None = None) -> tuple[str | None, list[str]]:
+    """Validate a reader's JSON against its job and store it as readings/NNN.json. (job file, errors)."""
+    folder = store.analysis_dir(kb, name)
+    if not (folder / "documents.json").is_file():
+        raise ToolError(f"{name} has no documents.json; run `genea analysis collect` first.")
+    docs = _docs(folder)
+    job_file = None
+    try:
+        doc = json.loads(raw).get("doc")
+    except (ValueError, AttributeError):
+        doc = None
+    for i, d in enumerate(docs, 1):
+        if d.path == doc:
+            job_file = _job_name(i)
+    if job_file is None and file_name and (folder / "jobs" / file_name).is_file():
+        job_file = file_name
+    if job_file is None:
+        return None, [f"doc: {doc!r} is not a document of {name}; copy `doc.path` from the job file."]
+    job = load_job(folder, job_file)
+    reading, errors = validate_reading(raw, job)
+    if reading is not None and reading.doc != job.doc["path"]:
+        reading, errors = None, [f"doc: {reading.doc!r} is not the document of job {job_file} ({job.doc['path']})"]
+    if reading is None:
+        return job_file, errors
+    store.write_atomic(folder / "readings" / job_file, reading.model_dump_json(indent=2))
+    return job_file, []

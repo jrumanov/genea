@@ -1,19 +1,20 @@
-"""`genea analyze` and `genea analysis ...`: check part of the tree, record proposals, build iterations."""
+"""`genea analyze` and `genea analysis ...`: check part of the tree, or collect one person into Gramps Web."""
 
 from __future__ import annotations
 
-import json
+from pathlib import Path
+from types import SimpleNamespace
 from typing import NoReturn
 
 import typer
 from rich.markup import escape
 from rich.table import Table
 
-from genea.analysis import api
-from genea.analysis.bundle import write_review
+from genea.analysis import api, store
 from genea.analysis.models import AnalysisPage
 from genea.cli import common
 from genea.cli.app import analysis_app, app
+from genea.collect import run
 from genea.tools.base import ToolError
 
 
@@ -84,57 +85,82 @@ def show(ctx: typer.Context, name: str,
 
 
 @analysis_app.command()
-def propose(
-    ctx: typer.Context,
-    name: str,
-    operation: str = typer.Option(..., help="add_event, update_event, add_note, add_source_citation, "
-                                            "link_child or add_person"),
-    payload: str = typer.Option(..., help='JSON object, e.g. \'{"person_id": "tree.ged#@I3@", "text": "..."}\''),
-    source: list[str] = typer.Option(..., "--source", help="A citation like [docs/matrika.pdf p.3]; repeatable"),
-    rationale: str = typer.Option(..., help="Why the change is right"),
-    finding: str | None = typer.Option(None, help="The finding id this proposal answers"),
-) -> None:
-    """Record a proposed change in an analysis. The tree is not changed."""
+def collect(ctx: typer.Context,
+            person: str = typer.Argument(..., help="A Gramps id like I0386, or tree.ged#@I0386@"),
+            tree: str | None = typer.Option(None, "--tree", metavar="GED",
+                                            help="The KB-relative .ged; needed when the config maps several")) -> None:
+    """Collect what the KB holds on one person: select documents and write reader jobs, then (once every job has a
+    reading) build proposals and print the preview. Exit 3: readings are missing."""
+    from genea.cli import grampscmds  # the injected test transport lives there
+
+    kb = common.open_kb(ctx)
     try:
-        data = json.loads(payload)
-    except json.JSONDecodeError as exc:
-        _fail(ToolError(f"--payload is not valid JSON: {exc}"))
-    if not isinstance(data, dict):
-        _fail(ToolError("--payload must be a JSON object"))
-    result = _with_tools(ctx, api.propose, name, operation, data, source, rationale, finding, "user")
-    common.console.print(escape(result.message))
+        result = run.collect_step(kb, person, tree, grampscmds.TRANSPORT)
+    except ToolError as exc:
+        _fail(exc)
+    for line in result.lines:
+        common.console.print(escape(line), highlight=False)
+    if result.preview:
+        common.console.print(escape(result.preview), highlight=False)
+        common.console.print(f"Edit with `genea analysis withdraw|kind {result.name} ...`; "
+                             f"write with `genea analysis apply {result.name}`.", highlight=False)
+    if result.state == "waiting":
+        raise typer.Exit(3)
+
+
+@analysis_app.command()
+def reading(ctx: typer.Context, name: str,
+            file: str = typer.Argument(..., metavar="FILE", help="The reader's JSON answer")) -> None:
+    """Validate a reader's JSON answer against its job and store it in readings/."""
+    kb = common.open_kb(ctx)
+    try:
+        raw = Path(file).read_text(encoding="utf-8")
+        job, errors = run.store_reading(kb, name, raw, Path(file).name)
+    except (OSError, ToolError) as exc:
+        _fail(exc)
+    if errors:
+        common.console.print(f"[red]Reading not stored{escape(f' (job {job})' if job else '')}:[/red]")
+        for error in errors:
+            common.console.print(f"  {escape(error)}", highlight=False)
+        raise typer.Exit(1)
+    common.console.print(f"Stored readings/{job}.")
+
+
+def _edit(ctx: typer.Context, fn, name: str, *args):
+    """withdraw/kind: a collect run needs no index, an analyze run does (its report checks the index)."""
+    kb = common.open_kb(ctx)
+    try:
+        collect_run = store.load(kb, name).kind == "collect"
+        if collect_run:
+            return fn(SimpleNamespace(kb=kb), name, *args)
+    except ToolError as exc:
+        _fail(exc)
+    return _with_tools(ctx, fn, name, *args)
+
+
+def _reprint(ctx: typer.Context, name: str) -> None:
+    """The preview again after an edit of a collect run."""
+    kb = common.open_kb(ctx)
+    try:
+        if store.load(kb, name).kind == "collect":
+            common.console.print(escape(run.preview_text(kb, name)), highlight=False)
+    except ToolError as exc:
+        _fail(exc)
 
 
 @analysis_app.command()
 def withdraw(ctx: typer.Context, name: str, proposal_id: str) -> None:
-    """Withdraw a proposal; later iterations leave it out."""
-    common.console.print(escape(_with_tools(ctx, api.withdraw, name, proposal_id).message))
-
-
-@analysis_app.command()
-def review(ctx: typer.Context, name: str) -> None:
-    """Write review.md (what apply would write, grouped by person or family) and print it. Nothing is written to git
-    or Gramps Web."""
-    from genea.cli import grampscmds  # the injected test transport lives there
-
-    def run(tools):
-        return write_review(tools, name, grampscmds.TRANSPORT).read_text(encoding="utf-8")
-
-    common.console.print(escape(_with_tools(ctx, run)), highlight=False)
-
-
-@analysis_app.command()
-def decide(ctx: typer.Context, name: str, proposal_id: str,
-           decision: str = typer.Argument(..., help="keep, replace or both")) -> None:
-    """Decide a conflict: keep the tree's value, replace it with the new one, or keep both."""
-    common.console.print(escape(_with_tools(ctx, api.decide, name, proposal_id, decision).message))
+    """Withdraw a proposal; apply leaves it out."""
+    common.console.print(escape(_edit(ctx, api.withdraw, name, proposal_id).message))
+    _reprint(ctx, name)
 
 
 @analysis_app.command()
 def kind(ctx: typer.Context, name: str, proposal_id: str,
          note_kind: str = typer.Argument(..., help="todo or note")) -> None:
     """Set whether a proposed note is written as a TODO or as a plain note."""
-    common.console.print(escape(_with_tools(ctx, api.set_note_kind, name, proposal_id, note_kind).message))
+    common.console.print(escape(_edit(ctx, api.set_note_kind, name, proposal_id, note_kind).message))
+    _reprint(ctx, name)
 
 
 @analysis_app.command()
@@ -142,14 +168,3 @@ def dismiss(ctx: typer.Context, name: str, finding_id: str,
             reason: str = typer.Option("", help="Why the finding is not a problem")) -> None:
     """Mark a finding as not a problem; it gets no CHECK note and stays dismissed on re-runs."""
     common.console.print(escape(_with_tools(ctx, api.dismiss, name, finding_id, reason).message))
-
-
-@analysis_app.command()
-def build(ctx: typer.Context, name: str) -> None:
-    """Write the next iteration: a copy of the tree with all active proposals applied, plus a diff and report."""
-    result = _with_tools(ctx, api.build_iteration, name)
-    common.console.print(escape(result.message))
-    for label, path in (("tree", result.iteration), ("diff", result.diff), ("report", result.report)):
-        common.console.print(f"{label}: {escape(path)}")
-    for proposal_id in result.stale:
-        common.console.print(f"[yellow]{proposal_id} not applied; see the report.[/yellow]")

@@ -34,7 +34,8 @@ class Finding(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
 
 
-Operation = Literal["add_event", "update_event", "add_note", "add_source_citation", "link_child", "add_person"]
+Operation = Literal["add_event", "update_event", "add_note", "add_source_citation", "link_child", "add_person",
+                    "cite_event"]
 
 
 class WrittenObject(BaseModel):
@@ -102,6 +103,9 @@ class Analysis(BaseModel):
     dismissed: dict[str, str] = Field(default_factory=dict)  # finding id -> reason ("" if none given)
     notes: list[AnalysisNote] = Field(default_factory=list)
     iterations: int = 0
+    kind: Literal["analyze", "collect"] = "analyze"
+    transaction: int | None = None
+    person: str | None = None
     last_build: LastBuild | None = None
 
     def finding_status(self, finding_id: str) -> str:
@@ -145,18 +149,6 @@ class AnalysisUpdate(ToolResult):
     message: str
     proposal_id: str | None = None
     status: str | None = None
-
-
-class BuildResult(ToolResult):
-    name: str
-    version: int
-    iteration: str
-    diff: str
-    report: str
-    applied: list[str]
-    stale: list[str]
-    checks: int
-    message: str
 
 
 class AnalysisSummary(BaseModel):

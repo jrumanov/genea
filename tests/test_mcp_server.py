@@ -45,7 +45,7 @@ def _call(server, tool, arguments):
     return asyncio.run(server.call_tool(tool, arguments))
 
 
-ANALYSIS = {"analyze", "read_analysis", "propose", "withdraw", "add_analysis_note", "build_iteration"}
+ANALYSIS = {"analyze", "read_analysis", "withdraw", "add_analysis_note"}
 DNA = {"dna_summary", "haplogroups", "snp_lookup"}
 
 

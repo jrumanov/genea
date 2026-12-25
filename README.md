@@ -29,8 +29,8 @@ to read image metadata and to write XMP sidecars. `genea doctor` diagnoses all o
 `genea mcp` serves the knowledge base to Claude Code or Claude Desktop as an MCP server (search, people,
 relatives, timelines, documents (including `documents_about`, every document that mentions a person),
 photos, conflict checks). It is read-only except for analyses, which it
-writes only under `.genea/analyses/`: the tools `analyze`, `read_analysis`, `propose`, `withdraw`,
-`add_analysis_note` and `build_iteration` (see [Analyses](#analyses-proposing-corrections-to-the-tree)).
+writes only under `.genea/analyses/`: the tools `analyze`, `read_analysis`, `withdraw` and
+`add_analysis_note` (see [Analyses](#analyses-finding-conflicts-and-gaps)).
 The tree itself is never changed, and dismissing a finding is CLI only.
 
 ```bash
@@ -120,7 +120,9 @@ variable works too.
 | `genea person <name or id>` | Look a person up without the LLM |
 | `genea conflicts [id]` | Rule-based consistency checks without the LLM |
 | `genea analyze person\|family\|branch <id> [--direction D] [--depth N]` | Check part of the tree for conflicts and gaps; writes a report to `.genea/analyses/` |
-| `genea analysis list / show / propose / withdraw / dismiss / build` | Review findings, record proposals and build a corrected copy of the tree |
+| `genea analysis list / show / dismiss` | Review the findings of an analysis |
+| `genea analysis collect <person> [--tree GED]` / `reading <name> <file>` | Collect what the KB holds on one person: reader jobs, then proposals and a preview (see "Collect everything about a person") |
+| `genea analysis withdraw / kind / apply [--dry-run] / undo <name>` | Edit a collect run, write it to Gramps Web as one transaction, or undo that transaction |
 | `genea dna setup / import / analyze / status` | Call mtDNA and Y haplogroups from a MyHeritage raw DNA file (see "DNA") |
 | `genea mcp` | Serve the knowledge base to Claude over MCP (read-only, except analyses; see "Use with Claude") |
 | `genea transcribe <audio> [--model M] [--language L] [--start S] [--out F]` | Transcribe a recording with whisper.cpp into a Whisper-format `.txt`, with live progress |
@@ -142,36 +144,19 @@ changes to `.genea/changes/pending/`. Review them with `genea changes show <id>`
   `.genea/exports/`. Make the edits in your genealogy program, then mark each change with
   `genea changes apply <id> --manual`. Writing `.ged` files directly is planned for a later version.
 
-## Analyses: proposing corrections to the tree
+## Analyses: finding conflicts and gaps
 
 `genea analyze` (or the MCP tool `analyze`) checks a person, a family or a branch for conflicts (events after
 death, a birth after the mother's death, siblings born too close together…) and gaps (no birth, no death for
 someone born over 110 years ago, no parents, events without a source). Detectors only find problems; they
-never guess a value.
+never guess a value. The tree is not changed; `genea analysis dismiss <name> <finding>` marks a finding as not a
+problem (only you can do this). Changes reach the tree only through `genea analysis collect` (below).
 
-Corrections are **proposals** with citations and a reason, recorded by Claude (`propose`) or by you
-(`genea analysis propose`). `genea analysis build <name>` (MCP `build_iteration`) then writes
-`.genea/analyses/<name>/vN.ged`: a full copy of the real tree with every active proposal applied, each marked
-by a `NOTE` starting `GENEA vN`. Conflicts (`error` and `needs_review` findings) nobody has decided on get a
-`GENEA CHECK` note; gaps (`info` findings) are listed in the report only. Next to it are `vN.diff` and `vN.md`
-(the report with each change's diff).
+## Write a collect run to Gramps Web
 
-- The real `.ged` is never changed. Each iteration is rebuilt from it, so v2 does not contain v1's notes.
-- If the tree changed since a proposal was made (a new Gramps export), an `update_event` proposal is re-found by
-  its event (type, value, date and place); if that is not possible, or the event is in the record more than
-  once, it is marked stale and left out, never applied to the wrong line. Other operations are located by the
-  person's or family's xref (stale if that record is gone).
-- `genea analysis dismiss <name> <finding>` marks a finding as not a problem (only you can do this).
-- Only UTF-8 and ANSI (CP1250) trees can be written; export from Gramps as UTF-8.
-- An iteration cannot be imported into Gramps (Gramps would duplicate everyone). Review the diff and enter the
-  changes in Gramps; `GENEA` notes are never indexed as evidence.
-
-## Write approved proposals to Gramps Web
-
-Once you have reviewed a build, genea can write its proposals into your Gramps Web tree and record the result as
-a before/after snapshot PR on the repo that holds the `.ged`. Gramps Web 3.22.0 (API version) or newer is needed.
-Nothing is written without your confirmation, and there is no MCP tool for it: Claude can propose and build, only
-you can apply.
+genea writes a reviewed collect run into your Gramps Web tree and records the result as a snapshot PR on the repo
+that holds the `.ged`. Gramps Web 3.22.0 (API version) or newer is needed. Nothing is written without your
+confirmation, and there is no MCP tool for it: only you can apply.
 
 ```toml
 gramps_web_url = "https://gramps.example.net"   # https only (http only for localhost or a .local LAN name or private LAN address)
@@ -188,19 +173,17 @@ Install the keyring support with `uv sync --extra gramps`, then store the passwo
 Give that user the **Editor** role: genea needs to add, edit and delete objects (clean-up and undo delete).
 `genea gramps check` shows the user, tree, version and permissions.
 
-1. `genea analysis review <name>` writes `review.md` into the analysis folder under the KB's `.genea` and prints it
-   (no PR, no build). `withdraw`, `decide <name> <proposal> keep|replace|both` and `kind <name> <proposal> todo|note`
-   change proposals and refresh it.
-2. `genea analysis apply <name>` needs no build. It refuses, before any write, unless the tree repo is on a clean,
-   current `main` and Gramps Web matches `main` (otherwise run `genea snapshot <ged>`, merge that PR, `git pull`,
-   apply again), and unless the `Genea` source exists in Gramps (`gramps_document_source`, default `Genea`). It writes
-   to Gramps Web, re-exports, and opens ONE PR from `main` with one commit (the real export). Its body maps each
-   proposal to its Gramps records and ends with a Check section; unexplained changed records are also printed.
-3. Merge the PR, `git pull`, then `genea index`.
+1. `genea analysis apply <name>` prints the preview, then asks before writing (`--dry-run` stops after the preview,
+   `--yes` skips the question). It refuses, before any write, unless the tree repo is on a clean, current `main` and
+   Gramps Web matches `main` (otherwise run `genea snapshot <ged>`, merge that PR, `git pull`, apply again), and
+   unless the `Genea` source exists in Gramps (`gramps_document_source`, default `Genea`). It also refuses when a
+   record it updates changed in Gramps since the preview (run `collect` again). It writes the whole run as ONE Gramps
+   Web transaction, re-exports, and opens ONE PR from `main` with one commit (the real export).
+2. Merge the PR, `git pull`, then `genea index`.
 
-`apply` also refuses when the tree changed after the last build (or after the analysis if never built); run
-`genea analysis build <name>` to refresh. `genea analysis undo <name> <proposal-id>` has the same precondition and
-PR shape. `genea snapshot <ged>` opens a PR with the tree as Gramps Web has it, for edits you made there by hand.
+`genea analysis undo <name>` undoes that one transaction (only if every change in it is one of the run's own
+records), with the same precondition and PR shape. `genea snapshot <ged>` opens a PR with the tree as Gramps Web has
+it, for edits you made there by hand.
 
 Notes written to Gramps are Slovak; `kind: todo` (written as `TODO: <text>`) only when unsure, otherwise `note`.
 Every note ends with `Generated by genea from the knowledge base.`; there is no `Source:` line, the evidence is a
@@ -212,23 +195,26 @@ export. Notes without links keep the lines Gramps wrote. (The `.gramps` XML itse
 
 ### Collect everything about a person
 
-Ask Claude (in a session with the genea MCP server and the `collect-person` skill) to "collect everything about
-<person or family> into Gramps". Claude reads every document that names them, compares each fact with the tree
-and proposes only what is missing: events (with a note of the document's wording), residences (`Adresa: ...`,
-dated when known), and notes. A fact that differs from the tree is proposed as a conflict. Facts about other people
-become one `Leads:` note on the chosen person. Nothing is written yet.
+`genea analysis collect <person>` (a Gramps id like `I0386`, or `tree.ged#@I0386@`; `--tree GED` when the config
+maps several trees) runs a fixed pipeline in `.genea/analyses/<tree>-collect-<id>/`, resuming where it stopped:
 
-1. Claude ends with `genea analysis review <name>`, which writes and prints `review.md`; Claude shows it to you.
-2. Tell Claude what to change: drop an item (`withdraw`), decide each conflict `keep`, `replace` or `both`
-   (`replace` adds the new value and marks the old event with a note; nothing is deleted), or switch a note
-   between `todo` and `note`.
-3. When it is ready, `genea analysis apply <name>` writes to Gramps Web and opens the one PR described above.
+1. First run: it reads the person's events and those of their spouse families from Gramps Web (`scope.json`),
+   selects every .md whose tag block lists the person or one of those families (`documents.json`; documents of the
+   other tree, without a tag block or with an excluded document tag are only counted) and writes one reader job per
+   document (`jobs/NNN.json`). It prints the counts and "Read the jobs, then run collect again."
+2. A reader (Claude, through the `collect-person` skill) answers each job with JSON, stored with
+   `genea analysis reading <name> <file>`, which validates it against the job and prints what is wrong.
+   While a job has no valid reading, `collect` lists them and exits with code 3.
+3. With every reading present it checks that the tree did not change under the readings (stale ones are deleted:
+   exit 3 again), builds the proposals (a citation on each proven event, reusing an existing citation of the same
+   document; new events; one `Leads:` note; TODO notes, also for a document that disagrees with the tree) and
+   prints the grouped preview.
+4. `genea analysis withdraw <name> <proposal>` and `kind <name> <proposal> todo|note` edit the run and print the
+   preview again; then `genea analysis apply <name>` as above.
 
-A family produces one review per member and one for the family. Identity documents (travel card, resident permit,
-id card, driving license, health insurance card) are never shown by any tool.
-
-Live check after the first real apply: the PR's Check section is empty; the `.ged` has `3 PAGE` under `2 SOUR`;
-the Gramps Sync add-on shows the change.
+Ask Claude (with the `collect-person` skill) to "collect everything about <person>" and it runs this loop for you.
+Identity documents (travel card, resident permit, id card, driving license, health insurance card) are never
+selected.
 
 ## DNA (MyHeritage raw data)
 

@@ -103,6 +103,8 @@ class FakeGramps:
             if data is None:
                 return self._json(404, {"error": {"message": "no such exporter"}})
             return httpx.Response(200, content=data)
+        if path == "/api/transactions/" and method == "POST":
+            return self._transaction(json.loads(request.content))
         if m := re.fullmatch(r"/api/transactions/history/objects/(\w+)/(\w+)", path):
             rows = [c for t in self.history for c in t["changes"]
                     if c["obj_class"] == m.group(1) and c["obj_handle"] == m.group(2)]
@@ -167,6 +169,23 @@ class FakeGramps:
             tid = self._record(kind, handle, current, None)
             return self._json(200, [{"type": "delete", "handle": handle, "_class": KINDS[kind], "trans_id": tid}])
         return self._json(405, {"error": {"message": "method not allowed"}})
+
+    def _transaction(self, changes: list[dict]) -> httpx.Response:
+        """One POST /api/transactions/: every change lands in one history transaction."""
+        tid = len(self.history) + 1
+        rows = []
+        for n, c in enumerate(changes, 1):
+            kind, handle = CLASS_TO_KIND[c["_class"]], c["handle"]
+            old = self.objects[kind].get(handle)
+            if c["type"] == "update" and old is None:
+                return self._json(404, {"error": {"message": f"{c['_class']} {handle} not found"}})
+            rows.append({"id": n, "obj_class": c["_class"], "obj_handle": handle, "trans_type": c["type"],
+                         "transaction_id": tid, "kind": kind, "old": copy.deepcopy(old),
+                         "new": copy.deepcopy(c["new"])})
+        for row in rows:
+            self.objects[row["kind"]][row["obj_handle"]] = copy.deepcopy(row["new"])
+        self.history.append({"id": tid, "description": "Genea transaction", "changes": rows})
+        return self._json(200, [{"type": c["type"], "handle": c["handle"], "_class": c["_class"]} for c in changes])
 
     def _undo(self, tid: int) -> httpx.Response:
         t = next((x for x in self.history if x["id"] == tid), None)
