@@ -7,8 +7,9 @@ from pathlib import Path
 
 from genea.kb import KnowledgeBase
 from genea.links import PageImagesError, page_images, perlite_url
-from genea.tags import TagError, load_trees, parse_block
-from genea.tools.excluded import EXCLUDED_TAGS
+from genea.index.db import connect_readonly
+from genea.tags import TagError, load_trees, parse_block, tree_of
+from genea.tools.excluded import EXCLUDED_TAGS, excluded_paths
 
 
 @dataclass(frozen=True)
@@ -43,38 +44,50 @@ def select_documents(kb: KnowledgeBase, ged_file: str, person_gid: str, family_g
     sel = Selection()
     trees = load_trees(kb.meta_dir)
     wanted = set(family_gids)
+    banned: set[str] = set()
+    if kb.index_path.is_file():
+        conn = connect_readonly(kb.index_path)
+        try:
+            banned = excluded_paths(conn)
+        finally:
+            conn.close()
     for md in sorted(kb.root.rglob("*.md")):
         rel = md.relative_to(kb.root)
         if any(part.startswith(".") for part in rel.parts):
             continue
         path = rel.as_posix()
         text = md.read_text(encoding="utf-8", errors="replace")
+        folder_tree = trees.get(rel.parts[0])
+        in_other_tree = bool(folder_tree) and tree_of(path, trees, [ged_file]) is None \
+            and tree_of(path, trees, [ged_file, folder_tree]) is not None
         try:
             block = parse_block(text)
-        except TagError as exc:
-            sel.errors.append(f"{path}: {exc}")
-            continue
+        except TagError:
+            continue  # cannot be matched to a person, so it is neither counted nor reported
         if block is None:
-            sel.no_block += 1
-            continue
-        if block.doc_type.strip().lower() in EXCLUDED_TAGS:
-            sel.excluded += 1
+            if not in_other_tree:
+                sel.no_block += 1
             continue
         roles = [p.role + (", target" if p.target else "") for p in block.people if p.linked and p.ref == person_gid]
         families = [f for f in block.family if f in wanted]
         if not roles and not families:
             continue
-        folder_tree = trees.get(rel.parts[0])
-        if folder_tree and Path(folder_tree).stem != Path(ged_file).stem:
+        if in_other_tree:
             sel.other_tree += 1
             continue
-        images: list[tuple[str, str]] = []
+        pages = None
         try:
             pages = page_images(kb.root, Path(path))
-            images = [(label, img.as_posix()) for label, img in pages.images]
-            sel.errors.extend(pages.warnings)
         except PageImagesError as exc:
             sel.errors.append(str(exc))
+        if block.doc_type.strip().lower() in EXCLUDED_TAGS or path in banned or (
+                pages and any(img.as_posix() in banned for _, img in pages.images)):
+            sel.excluded += 1
+            continue
+        images: list[tuple[str, str]] = []
+        if pages:
+            images = [(label, img.as_posix()) for label, img in pages.images]
+            sel.errors.extend(pages.warnings)
         perlite = perlite_url(kb.settings, path) if kb.settings.perlite_url_remote else None
         sel.docs.append(SelectedDoc(path, roles, families, _title(text, rel.stem), images, perlite))
     return sel

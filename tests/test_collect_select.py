@@ -74,7 +74,35 @@ def test_page_image_error_reported_not_raised(analysis_kb):
     assert sel.errors and sel.errors[0].startswith("Jakub/x.md")
 
 
-def test_malformed_block_reported(analysis_kb):
+def test_family_matched_in_other_tree_counted(analysis_kb):
+    put(analysis_kb, "Deni/x.md", "# X\n\n" + block("I0999 (child)", family="F0012"))
+    sel = run(analysis_kb, ["F0012"])
+    assert sel.docs == [] and sel.other_tree == 1
+
+
+def test_malformed_block_neither_counted_nor_reported(analysis_kb):
     put(analysis_kb, "Jakub/x.md", "Doc type: certificate\nbogus line\n")
     sel = run(analysis_kb)
-    assert sel.docs == [] and sel.errors[0].startswith("Jakub/x.md")
+    assert sel.docs == [] and sel.errors == [] and sel.no_block == 0
+
+
+def test_unrelated_excluded_doc_not_counted(analysis_kb):
+    put(analysis_kb, "Jakub/x.md", "# X\n\n" + block("I0555 (resident)", doc_type="id card"))
+    assert run(analysis_kb).excluded == 0
+
+
+def test_image_tagged_id_card_excludes_the_document(analysis_kb):
+    import json
+    import sqlite3
+    put(analysis_kb, "Jakub/x.md", "# X\n\n" + block("I0386 (child)"))
+    put(analysis_kb, "Jakub/x.jpg", "i")
+    analysis_kb.meta_dir.mkdir(exist_ok=True)
+    conn = sqlite3.connect(analysis_kb.index_path)
+    conn.execute("CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT)")
+    conn.execute("CREATE TABLE images (file_id INTEGER, keywords TEXT)")
+    conn.execute("INSERT INTO files VALUES (1, 'Jakub/x.jpg'), (2, 'Jakub/x.md')")
+    conn.execute("INSERT INTO images VALUES (1, ?)", (json.dumps(["ID Card"]),))
+    conn.commit()
+    conn.close()
+    sel = run(analysis_kb)
+    assert sel.docs == [] and sel.excluded == 1
