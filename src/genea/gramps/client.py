@@ -214,7 +214,10 @@ class GrampsClient:
                                params={"sort": "-id", "pagesize": 1})
         if not rows:
             raise GrampsError(f"No transaction found for {obj_class} {handle}")
-        return rows[0]["id"]
+        return rows[0]["transaction_id"]
+
+    def transaction(self, transaction_id: int) -> dict:
+        return self._call_json("GET", f"/api/transactions/history/{transaction_id}")
 
     def undo(self, transaction_id: int) -> None:
         path = f"/api/transactions/history/{transaction_id}/undo"

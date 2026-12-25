@@ -438,6 +438,22 @@ def test_undo_conflict_leaves_written(ctx, fake, run, repo):
     assert _proposal(ctx, name, pid).status == "written"
 
 
+def test_undo_refuses_foreign_transaction(ctx, fake, run, repo):
+    name = _analysis(ctx)
+    pid = _update(ctx, name, "@I3@", "2 JAN 1878")
+    api.build_iteration(ctx, name)
+    _apply(ctx, name, fake, run)
+    foreign = fake.seed_transaction("Remove Family", [("Family", "fOTHER")] * 3)
+    analysis = store.load(ctx.kb, name)
+    next(p for p in analysis.proposals if p.id == pid).written.objects[0].transaction = foreign
+    store.save(ctx.kb, analysis)
+    sync_main(fake, repo)
+    with pytest.raises(ToolError, match="not genea's own"):
+        undo_proposal(ctx, name, pid, fake.transport, run)
+    assert fake.undone == []
+    assert _proposal(ctx, name, pid).status == "written"
+
+
 def test_undo_unknown_transaction_is_refused(ctx, fake, run):
     name = _analysis(ctx)
     pid = _update(ctx, name, "@I3@", "2 JAN 1878")
