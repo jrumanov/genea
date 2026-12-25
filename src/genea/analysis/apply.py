@@ -25,7 +25,7 @@ from genea.gramps.note_links import link_notes
 from genea.gramps.resolve import Resolver, Stale
 from genea.gramps.snapshot import (Exports, Runner, SnapshotError, check_repo, default_runner, open_pr, keep_main_head,
                                    matches_main, repo_of)
-from genea.gramps.write import SINGULAR, WriteLog, write_proposal
+from genea.gramps.write import CLASSES, SINGULAR, WriteLog, write_proposal
 from genea.links import CitationLinks
 from genea.tools.base import ToolContext, ToolError
 
@@ -273,6 +273,15 @@ def undo_proposal(ctx: ToolContext, name: str, proposal_id: str, transport: http
         # the records the proposal wrote; none is "created" here, since a vanished record is expected after an undo
         explained = p.model_copy(update={"written": WriteRecord(
             at=p.written.at, objects=[o.model_copy(update={"created": False}) for o in p.written.objects])})
+        own = {(CLASSES[o.kind], o.handle) for o in p.written.objects}
+        for tid in sorted({o.transaction for o in p.written.objects}, reverse=True):
+            try:
+                tx = client.transaction(tid)
+            except GrampsError as exc:
+                raise ToolError(f"Nothing was undone: transaction {tid} could not be read: {exc}") from exc
+            if any((c["obj_class"], c["obj_handle"]) not in own for c in tx.get("changes", [])):
+                raise ToolError(f"Transaction {tid} ({tx.get('description', '')}) is not genea's own: it changes "
+                                f"records {proposal_id} did not write. Nothing was undone; fix it in Gramps by hand.")
         done: set[int] = set()
         total = len({o.transaction for o in p.written.objects})
         for obj in sorted(p.written.objects, key=lambda o: -o.transaction):  # newest first

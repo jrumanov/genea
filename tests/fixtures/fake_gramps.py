@@ -34,7 +34,8 @@ class FakeGramps:
         self.etag_suffix = ""  # ":gzip" like a compressing server adds to the ETag of a GET
         self.permissions = ["ViewPrivate", "AddObject", "EditObject", "DeleteObject"]
         self.objects: dict[str, dict[str, dict]] = {k: {} for k in KINDS}
-        self.history: list[dict] = []
+        self.history: list[dict] = []  # transactions: {id, description, changes: [change rows]}
+        self.undone: list[int] = []
         self.exports: dict[str, bytes] = {}
         self.fail_on: dict[tuple[str, str], int] = {}  # (method, path prefix) -> status, returned once
         self.requests: list[tuple[str, str]] = []
@@ -48,7 +49,17 @@ class FakeGramps:
 
     def _record(self, kind: str, handle: str, old: dict | None, new: dict | None) -> int:
         tid = len(self.history) + 1
-        self.history.append({"id": tid, "obj_class": KINDS[kind], "handle": handle, "old": copy.deepcopy(old), "new": copy.deepcopy(new)})
+        change = {"id": 1, "obj_class": KINDS[kind], "obj_handle": handle, "trans_type": "update",
+                  "transaction_id": tid, "kind": kind, "old": copy.deepcopy(old), "new": copy.deepcopy(new)}
+        self.history.append({"id": tid, "description": f"Edit {KINDS[kind]}", "changes": [change]})
+        return tid
+
+    def seed_transaction(self, description: str, changes: list[tuple[str, str]]) -> int:
+        """An unrelated transaction of (class, handle) changes; the objects are not touched."""
+        tid = len(self.history) + 1
+        rows = [{"id": n, "obj_class": c, "obj_handle": h, "trans_type": "update", "transaction_id": tid,
+                 "kind": None, "old": None, "new": None} for n, (c, h) in enumerate(changes, 1)]
+        self.history.append({"id": tid, "description": description, "changes": rows})
         return tid
 
     def _token(self) -> str:
@@ -93,10 +104,19 @@ class FakeGramps:
                 return self._json(404, {"error": {"message": "no such exporter"}})
             return httpx.Response(200, content=data)
         if m := re.fullmatch(r"/api/transactions/history/objects/(\w+)/(\w+)", path):
-            rows = [h for h in self.history if h["obj_class"] == m.group(1) and h["handle"] == m.group(2)]
-            rows.sort(key=lambda h: -h["id"])
+            rows = [c for t in self.history for c in t["changes"]
+                    if c["obj_class"] == m.group(1) and c["obj_handle"] == m.group(2)]
+            rows.sort(key=lambda c: -c["transaction_id"])
             size = int(request.url.params.get("pagesize", len(rows) or 1))
-            return self._json(200, [{"id": h["id"]} for h in rows[:size]])
+            keys = ("id", "obj_class", "obj_handle", "trans_type", "transaction_id")
+            return self._json(200, [{k: c[k] for k in keys} for c in rows[:size]])
+        if m := re.fullmatch(r"/api/transactions/history/(\d+)", path):
+            t = next((x for x in self.history if x["id"] == int(m.group(1))), None)
+            if t is None:
+                return self._json(404, {"error": {"message": "Transaction not found"}})
+            keys = ("id", "obj_class", "obj_handle", "trans_type", "transaction_id")
+            return self._json(200, {"id": t["id"], "description": t["description"],
+                                    "changes": [{k: c[k] for k in keys} for c in t["changes"]]})
         if m := re.fullmatch(r"/api/transactions/history/(\d+)/undo", path):
             return self._undo(int(m.group(1)))
         if (m := re.fullmatch(r"/api/(\w+)/", path)) and m.group(1) in KINDS:
@@ -149,16 +169,19 @@ class FakeGramps:
         return self._json(405, {"error": {"message": "method not allowed"}})
 
     def _undo(self, tid: int) -> httpx.Response:
-        row = next((h for h in self.history if h["id"] == tid), None)
-        if row is None:
+        t = next((x for x in self.history if x["id"] == tid), None)
+        if t is None:
             return self._json(404, {"error": {"message": "Transaction not found"}})
-        kind = CLASS_TO_KIND[row["obj_class"]]
-        current = self.objects[kind].get(row["handle"])
-        if current != row["new"]:
-            return self._json(409, {"error": {"message": "Object changed since the transaction"}})
-        if row["old"] is None:
-            del self.objects[kind][row["handle"]]
-        else:
-            self.objects[kind][row["handle"]] = row["old"]
-        self._record(kind, row["handle"], current, row["old"])
+        real = [c for c in t["changes"] if c["kind"]]
+        for c in real:
+            if self.objects[c["kind"]].get(c["obj_handle"]) != c["new"]:
+                return self._json(409, {"error": {"message": "Object changed since the transaction"}})
+        self.undone.append(tid)
+        for c in reversed(real):
+            kind, handle, current = c["kind"], c["obj_handle"], self.objects[c["kind"]].get(c["obj_handle"])
+            if c["old"] is None:
+                del self.objects[kind][handle]
+            else:
+                self.objects[kind][handle] = c["old"]
+            self._record(kind, handle, current, c["old"])
         return self._json(200, [])
