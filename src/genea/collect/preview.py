@@ -118,17 +118,22 @@ def _place(pl: dict) -> tuple[str, list[str]]:
     return f"+ new place {name}", []
 
 
-def doubts_section(doubts: list[tuple[str, list[Doubt]]], links: dict[str, list[tuple[str, str]]]) -> list[str]:
+def doubts_section(doubts: list[tuple[str, list[Doubt]]], links: dict[str, list[tuple[str, str]]],
+                   perlites: dict[str, str | None] | None = None) -> list[str]:
     """The "Reading doubts" section: per document, what the reader was unsure of in the transcription, with the
-    Immich link of the page (or of every page). Review only: doubts never become proposals."""
+    Immich link of the page (or of every page) and the perlite link of the md when it has one. Review only: doubts
+    never become proposals."""
     out: list[str] = []
     for doc, items in doubts:
         if not items:
             continue
         out += [f"### {doc}", ""]
+        md = (perlites or {}).get(doc)
         for d in items:
             pages = [(label, url) for label, url in links.get(doc, []) if d.page is None or label == d.page]
             out.append(f"- [{d.page or 'whole document'}] {d.text}")
             out += [f"  - immich{label}: {url}" for label, url in pages] or ["  - no Immich link"]
+            if md:
+                out.append(f"  - perlite: {md}")
         out.append("")
     return ["## Reading doubts", "", *out] if out else []

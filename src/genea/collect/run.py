@@ -252,7 +252,8 @@ def preview_text(kb: KnowledgeBase, name: str, existing: ExistingCitations | Non
     found, _ = _readings(folder, len(docs))
     links = CitationLinks(kb.settings, kb.root)
     doubts = [(docs[i - 1].path, found[i].doubts) for i in sorted(found) if found[i].doubts]
-    section = doubts_section(doubts, {d.path: immich_links(d, links) for d in docs if d.path in dict(doubts)})
+    section = doubts_section(doubts, {d.path: immich_links(d, links) for d in docs if d.path in dict(doubts)},
+                             {d.path: d.perlite for d in docs})
     return "\n".join([text.rstrip("\n"), "", *section]) if section else text
 
 

@@ -86,6 +86,18 @@ def test_doubts_section_lists_doubts_with_page_links():
     assert doubts_section([("e.md", [])], {}) == []
 
 
+def test_doubts_section_adds_perlite_line_after_immich_lines():
+    from genea.collect.preview import doubts_section
+    from genea.collect.reading import Doubt
+    links = {"d.md": [("a1", "https://i.test/photos/1")]}
+    doubts = [("d.md", [Doubt(page="a1", text="Nejasný dátum.")]), ("f.md", [Doubt(page=None, text="Prepis.")])]
+    out = doubts_section(doubts, links, {"d.md": "https://p.test/d", "f.md": None})
+    i = out.index("  - immicha1: https://i.test/photos/1")
+    assert out[i + 1] == "  - perlite: https://p.test/d"
+    assert not any("perlite" in line for line in out[out.index("### f.md"):])
+    assert "perlite" not in "\n".join(doubts_section(doubts, links))
+
+
 def test_preview_shows_new_place_once():
     match = {"handle": None, "title": None, "candidates": []}
     out = text([_cite(), _add_event(match=match), _add_event("p-3", match=match, tag="BAPM")])
