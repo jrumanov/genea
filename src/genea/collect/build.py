@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 from genea.analysis import store
 from genea.analysis.models import Proposal
-from genea.analysis.sourcenote import NOTE_FOOTER, strip_footer
+from genea.analysis.sourcenote import NOTE_FOOTER, note_text, strip_footer
 from genea.collect.reading import Reading
 from genea.collect.scope import ScopeEvent, TreeScope
 from genea.collect.select import SelectedDoc
@@ -33,6 +33,11 @@ def normalise_perlite(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), folder + sep + name.replace("~", "-"), "", ""))
 
 
+def _gid_num(gid: str) -> tuple[int, str]:
+    digits = re.sub(r"\D", "", gid)
+    return (int(digits) if digits else 1 << 62, gid)
+
+
 class ExistingCitations:
     """Normalised Perlite URL -> the oldest citation (handle, gramps_id) whose note carries it."""
 
@@ -49,7 +54,7 @@ class ExistingCitations:
                 for url in _URL.findall(notes.get(nh, "")):
                     key = normalise_perlite(url)
                     old = by_url.get(key)
-                    if old is None or c.get("gramps_id", "") < old[1]:
+                    if old is None or _gid_num(c.get("gramps_id", "")) < _gid_num(old[1]):
                         by_url[key] = (c["handle"], c.get("gramps_id", ""))
         return cls(by_url)
 
@@ -73,7 +78,7 @@ def _links_note(doc: SelectedDoc, links: CitationLinks) -> str | None:
                 lines.append(f"immich{label}: {links.s.immich_url_remote.rstrip('/')}/photos/{asset}")
     if doc.perlite:
         lines.append(f"perlite: {doc.perlite}")
-    return "\n".join(lines) or None
+    return note_text("\n".join(lines)) if lines else None
 
 
 def _norm(line: str) -> str:
@@ -152,14 +157,14 @@ def build_proposals(scope: TreeScope, docs: list[SelectedDoc], readings: list[Re
             known.add(_norm(line))
             new_leads.append((d, line))
     if new_leads:
-        out.append(proposal("add_note", {"text": "Leads:\n" + "\n".join(l for _, l in new_leads), "kind": "note"},
+        out.append(proposal("add_note", {"text": note_text("Leads:\n" + "\n".join(l for _, l in new_leads)), "kind": "note"},
                             new_leads[0][0], "Leads"))
         out[-1].sources = [SourceRef(file=d) for d in dict.fromkeys(d for d, _ in new_leads)]
     for d, text in todos:
         if _norm("TODO: " + text) in known or _norm(text) in known:
             continue
         known.add(_norm("TODO: " + text))
-        out.append(proposal("add_note", {"text": text, "kind": "todo"}, d, text))
+        out.append(proposal("add_note", {"text": note_text(text, "todo"), "kind": "todo"}, d, text))
     for i, p in enumerate(out, 1):
         p.id = f"p-{i}"
     return out

@@ -1,7 +1,7 @@
 import pytest
 
 from fixtures.fake_gramps import FakeGramps
-from genea.analysis.sourcenote import note_text
+from genea.analysis.sourcenote import NOTE_FOOTER, note_text
 from genea.collect.build import ExistingCitations, build_proposals, normalise_perlite
 from genea.collect.reading import ConflictOut, Lead, NewEvent, Proof, Reading
 from genea.collect.scope import ScopeEvent, TreeScope
@@ -90,7 +90,7 @@ def test_conflict_becomes_todo_and_no_citation(tmp_path):
                                   conflicts=[ConflictOut(key="person:eb", field="date", document_value="3 JAN 1881")])])
     assert [p.operation for p in ps] == ["add_note"]
     assert ps[0].payload == {"kind": "todo",
-                             "text": f"Narodenie: v strome 2 JAN 1881, v dokumente 3 JAN 1881 ({DOC})"}
+                             "text": note_text(f"Narodenie: v strome 2 JAN 1881, v dokumente 3 JAN 1881 ({DOC})", "todo")}
 
 
 def test_leads_and_todos_already_in_notes_are_skipped(tmp_path):
@@ -100,7 +100,7 @@ def test_leads_and_todos_already_in_notes_are_skipped(tmp_path):
                                          Lead(name="Ján Novák", fact="svedok")],
                                   todos=["Chýba  otec", "Chýba miesto"])], notes=[old, old_todo])
     assert [(p.payload["kind"], p.payload["text"]) for p in ps] == [
-        ("note", f"Leads:\nJán Novák – svedok – {DOC}"), ("todo", "Chýba miesto")]
+        ("note", note_text(f"Leads:\nJán Novák – svedok – {DOC}")), ("todo", note_text("Chýba miesto", "todo"))]
 
 
 def test_no_proves_no_proposal(tmp_path):
@@ -115,5 +115,24 @@ def test_note_has_all_page_links_then_perlite(tmp_path):
     assert p.operation == "add_event" and p.payload["citation"] == "new"
     assert p.payload["note_links"] == ("immich a1: https://immich.ts.net/photos/id-a1.jpg\n"
                                        "immich a2: https://immich.ts.net/photos/id-a2.jpg\n"
-                                       f"perlite: {PERLITE}")
+                                       f"perlite: {PERLITE}\n\n{NOTE_FOOTER}")
     assert p.payload["note"] == "bydlisko" and p.payload["owner"] == "person"
+
+
+def test_second_run_with_first_run_notes_adds_nothing(tmp_path):
+    r = reading(leads=[Lead(name="Anna Weiss", id="I5", fact="krstná matka")], todos=["Chýba otec"],
+                conflicts=[ConflictOut(key="person:eb", field="place", document_value="Praha")])
+    first = build(tmp_path, [r])
+    assert all(p.payload["text"].endswith(NOTE_FOOTER) for p in first)
+    assert [p.payload["text"].startswith("TODO: ") for p in first] == [False, True, True]
+    assert build(tmp_path, [r], notes=[p.payload["text"] for p in first]) == []
+
+
+def test_oldest_citation_by_number(tmp_path):
+    f = FakeGramps()
+    f.add("notes", {"handle": "n1", "gramps_id": "N1", "text": {"string": "perlite: " + PERLITE}})
+    f.add("citations", {"handle": "c10000", "gramps_id": "C10000", "note_list": ["n1"]})
+    f.add("citations", {"handle": "c9999", "gramps_id": "C9999", "note_list": ["n1"]})
+    c = GrampsClient("https://gw.test", "me", "pw", tmp_path / "gw.json", f.transport)
+    c.login()
+    assert ExistingCitations.from_tree(c).find(PERLITE) == ("c9999", "C9999")
