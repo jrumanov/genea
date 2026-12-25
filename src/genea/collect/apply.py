@@ -23,10 +23,22 @@ from genea.gramps.client import GrampsClient, GrampsError
 from genea.gramps.dates import to_gramps_date
 from genea.gramps.resolve import TAG_TO_GRAMPS, Resolver
 from genea.gramps.snapshot import Exports, Runner, SnapshotError, default_runner, keep_main_head, matches_main, open_pr
-from genea.gramps.write import CLASSES, _add_event_ref
 from genea.tools.base import ToolError
 
 _NOTHING = "Nothing was written to Gramps Web"
+CLASSES = {"people": "Person", "families": "Family", "events": "Event", "notes": "Note", "citations": "Citation",
+           "places": "Place"}
+
+
+def _add_event_ref(owner: dict, event_handle: str, type_name: str, role: str = "Primary") -> dict:
+    """The person or family with the event appended; a first Birth or Death also becomes its birth/death event."""
+    owner = {**owner, "event_ref_list": [*(owner.get("event_ref_list") or []), {
+        "_class": "EventRef", "ref": event_handle, "role": role}]}
+    index = len(owner["event_ref_list"]) - 1
+    for name, key in (("Birth", "birth_ref_index"), ("Death", "death_ref_index")):
+        if type_name == name and owner.get(key, -1) == -1:
+            owner[key] = index
+    return owner
 
 
 def load_scope(kb, name: str) -> TreeScope:

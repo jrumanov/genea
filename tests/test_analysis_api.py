@@ -2,6 +2,7 @@ import pytest
 from typer.testing import CliRunner
 
 from genea.analysis import api, store
+from genea.analysis.models import Proposal
 from genea.cli.main import app
 from fixtures.analysis_tree import DOCS, TREE
 
@@ -9,6 +10,7 @@ from genea.index.embed import FakeEmbedder
 from genea.index.indexer import index_kb
 from genea.kb import init_kb
 from genea.tools.base import ToolError, open_tools
+from genea.tools.models import SourceRef
 
 runner = CliRunner()
 
@@ -100,7 +102,10 @@ def test_two_trees_with_one_file_name_get_separate_analyses(tmp_path):
     ctx = open_tools(kb, FakeEmbedder())
     try:
         a = api.analyze(ctx, "person", "a/tree.ged#@I3@").name
-        api.propose(ctx, a, "add_note", {"person_id": "a/tree.ged#@I3@", "text": "x"}, ["[docs/zapis.txt]"], "why")
+        kept = store.load(kb, a)
+        kept.proposals.append(Proposal(id="p-1", author="user", operation="add_note", payload={"text": "x"},
+                                       sources=[SourceRef(file="docs/zapis.txt")], rationale="why", created="now"))
+        store.save(kb, kept)
         b = api.analyze(ctx, "person", "b/tree.ged#@I3@").name
         assert a == "tree-person-I3" and b != a and b.startswith("tree-person-I3-")
         assert store.load(kb, a).ged_file == "a/tree.ged" and len(store.load(kb, a).proposals) == 1

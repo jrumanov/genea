@@ -1,18 +1,27 @@
-"""`genea gramps ...`, `genea snapshot`, `genea analysis apply` and `undo`: write approved proposals to Gramps Web."""
+"""`genea gramps ...`, `genea snapshot`, `genea analysis apply` and `undo`: write collect runs to Gramps Web."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import NoReturn
 
 import typer
 from rich.markup import escape
 
-from genea.analysis.apply import ApplyResult, Plan, apply_analysis, prepare, snapshot_only, undo_proposal
-from genea.analysis.preview import PreviewUnavailable, build_preview
-from genea.changes.export import describe_operation
+from genea.analysis import store
+from genea.analysis.apply import ApplyResult, snapshot_only
 from genea.cli import common
 from genea.cli.app import analysis_app, app, gramps_app
-from genea.gramps.client import GrampsClient, GrampsError, open_client, pick_url, tree_for, urls_of
+from genea.collect import run
+from genea.collect.apply import apply_collect, undo_collect
+from genea.gramps.client import (
+    GrampsClient,
+    GrampsError,
+    open_client,
+    pick_url,
+    tree_for,
+    urls_of,
+)
 from genea.gramps.credentials import CredentialsMissing, env_name, store_password
 from genea.gramps.snapshot import SnapshotError, default_runner
 from genea.tools.base import ToolError
@@ -92,65 +101,57 @@ def snapshot(ctx: typer.Context, ged_file: str = typer.Argument(..., metavar="GE
                                             ged_file)))
 
 
-def _print_plan(plan: Plan) -> None:
-    console = common.console
-    for p in plan.proposals:
-        console.print(f"[bold]{p.id}[/bold]  {escape(describe_operation(p.operation, p.payload))}")
-        console.print(f"  Evidence: {escape(', '.join(s.cite() for s in p.sources) or 'no sources')}")
-
-
-def _print_preview(ctx: typer.Context, plan: Plan) -> None:
-    """The preview grouped by record; the plain list when Gramps Web cannot be read."""
-    console = common.console
-    try:
-        text = _with_tools(ctx, lambda tools: build_preview(tools, plan.analysis, plan.proposals, TRANSPORT))
-    except PreviewUnavailable as exc:
-        console.print(escape(f"Preview unavailable (Gramps Web not reachable): {exc}"))
-        _print_plan(plan)
-        return
-    console.print(escape(text), highlight=False)
-
-
 def _print_result(result: ApplyResult) -> None:
-    console = common.console
-    console.print(escape(result.message))
-    for pid in result.written:
-        console.print(f"written: {pid}")
-    for pid, why in result.stale.items():
-        console.print(f"[yellow]stale: {pid}: {escape(why)}[/yellow]")
-    for pid, why in result.failed.items():
-        console.print(f"[red]failed: {pid}: {escape(why)}[/red]")
+    common.console.print(escape(result.message), highlight=False)
+
+
+def _with_kb(ctx: typer.Context, fn):
+    """Collect runs need no index: their functions only use ctx.kb."""
+    try:
+        return fn(SimpleNamespace(kb=common.open_kb(ctx)))
+    except _ERRORS as exc:
+        _fail(exc)
+
+
+def _collect_run(ctx: typer.Context, name: str) -> None:
+    kb = common.open_kb(ctx)
+    try:
+        analysis = store.load(kb, name)
+    except ToolError as exc:
+        _fail(exc)
+    if analysis.kind != "collect":
+        _fail(ToolError(f"{name} is not a collect run; only runs of `genea analysis collect` are written to "
+                        "Gramps Web."))
 
 
 @analysis_app.command()
 def apply(ctx: typer.Context, name: str,
-          proposal: list[str] | None = typer.Option(None, "--proposal", help="Only this proposal; repeatable"),
-          dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be written and stop"),
+          dry_run: bool = typer.Option(False, "--dry-run", help="Show the preview and what would be written, and stop"),
           yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Write the active proposals to Gramps Web, re-export it and open one PR with the real export."""
-    plan = _with_tools(ctx, lambda tools: prepare(tools, name, proposal or None, RUNNER))
-    _print_preview(ctx, plan)
+    """Write a collect run to Gramps Web as one transaction, re-export it and open one PR with the real export."""
+    _collect_run(ctx, name)
+    kb = common.open_kb(ctx)
+    try:
+        common.console.print(escape(run.preview_text(kb, name)), highlight=False)
+    except ToolError as exc:
+        _fail(exc)
+    check = _with_kb(ctx, lambda tools: apply_collect(tools, name, TRANSPORT, RUNNER, dry_run=True))
+    common.console.print(escape(check.message), highlight=False)
     if dry_run:
         return
-    if not yes and not typer.confirm(f"Write {len(plan.proposals)} change(s) to Gramps Web?"):
+    if not yes and not typer.confirm(f"Write {name} to Gramps Web?"):
         common.console.print("Nothing was written.")
         raise typer.Exit(1)
-    result = _with_tools(ctx, lambda tools: apply_analysis(tools, plan, TRANSPORT, RUNNER))
+    result = _with_kb(ctx, lambda tools: apply_collect(tools, name, TRANSPORT, RUNNER))
     _print_result(result)
-    if result.pr:
-        common.console.print("Merge the PR, git pull, then genea index.")
-    if result.failed:
-        raise typer.Exit(1)
 
 
 @analysis_app.command()
-def undo(ctx: typer.Context, name: str, proposal_id: str,
+def undo(ctx: typer.Context, name: str,
          yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
-    """Undo a written proposal in Gramps Web (its transactions), re-export it and open one PR with the real export."""
-    if not yes and not typer.confirm(f"Undo {proposal_id} of {name} in Gramps Web?"):
+    """Undo the one Gramps Web transaction of a collect run, re-export it and open one PR with the real export."""
+    _collect_run(ctx, name)
+    if not yes and not typer.confirm(f"Undo {name} in Gramps Web?"):
         common.console.print("Nothing was undone.")
         raise typer.Exit(1)
-    result = _with_tools(ctx, lambda tools: undo_proposal(tools, name, proposal_id, TRANSPORT, RUNNER))
-    common.console.print(escape(result.message))
-    if result.failed:
-        raise typer.Exit(1)
+    _print_result(_with_kb(ctx, lambda tools: undo_collect(tools, name, TRANSPORT, RUNNER)))

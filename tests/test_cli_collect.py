@@ -1,0 +1,109 @@
+import json
+
+import pytest
+from test_collect_apply import GED, NAME, PR_URL, _merge_to_main, env  # noqa: F401
+from typer.testing import CliRunner
+
+from genea.analysis import store
+from genea.cli.main import app
+from genea.index.embed import FakeEmbedder
+
+runner = CliRunner()
+RUN = "tree-collect-I1"  # the name collect gives the run of I1 in fam/tree.ged
+DOC_A = "docs/a.md"  # outside the tree repo, which apply needs clean
+
+
+@pytest.fixture
+def cli(env, monkeypatch):  # noqa: F811
+    root = env.kb.root
+    (root / ".genea" / "config.toml").write_text(
+        f'gramps_web_url = "https://gw.test"\n[gramps_web_trees]\n"{GED}" = "me"\n', encoding="utf-8")
+    doc = root / DOC_A
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text("# Krst Jána\n\nDoc type: certificate\nPeople: I1 (child, target)\n\nNarodil sa v Brne.\n",
+                   encoding="utf-8")
+    monkeypatch.setattr("genea.cli.common.get_embedder", lambda kb: FakeEmbedder())
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", env.fake.transport)
+    monkeypatch.setattr("genea.cli.grampscmds.RUNNER", env.run)
+    return lambda *args, **kw: runner.invoke(app, ["--kb", str(root), *args], **kw)
+
+
+def _reading(**kw):
+    out = {"doc": DOC_A, "proves": [{"key": "person:eb", "quote": "Narodil sa v Brne."}], "new_events": [],
+           "conflicts": [], "leads": [], "todos": ["Zistiť dátum úmrtia."]}
+    return json.dumps(out | kw, ensure_ascii=False)
+
+
+def _store(cli, tmp_path, text):
+    f = tmp_path / "reading.json"
+    f.write_text(text, encoding="utf-8")
+    return cli("analysis", "reading", RUN, str(f))
+
+
+def test_collect_first_run_writes_jobs(cli, env):  # noqa: F811
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 0, result.output
+    folder = store.analysis_dir(env.kb, RUN)
+    assert "1 selected, 0 other tree, 0 no block, 0 excluded, 0 errors" in result.output
+    assert "Read the jobs, then run collect again." in result.output
+    assert (folder / "documents.json").is_file() and (folder / "scope.json").is_file()
+    job = json.loads((folder / "jobs" / "001.json").read_text(encoding="utf-8"))
+    assert job["doc"]["path"] == DOC_A and "Narodil sa v Brne." in job["text"]
+    assert json.loads((folder / "scope.json").read_text(encoding="utf-8"))["changes"] == {"person": 10, "F1": 20}
+
+
+def test_collect_waits_for_readings_exit_3(cli):
+    cli("analysis", "collect", "I1")
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 3
+    assert "001.json" in result.output
+
+
+def test_reading_command_rejects_invalid(cli, env, tmp_path):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    result = _store(cli, tmp_path, _reading(proves=[{"key": "person:nope", "quote": "x"}]))
+    assert result.exit_code == 1
+    assert "unknown key person:nope" in result.output
+    assert not (store.analysis_dir(env.kb, RUN) / "readings" / "001.json").exists()
+    result = _store(cli, tmp_path, "{not json")
+    assert result.exit_code == 1
+
+
+def test_collect_with_readings_prints_preview(cli, env, tmp_path):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    stored = _store(cli, tmp_path, _reading())
+    assert stored.exit_code == 0, stored.output
+    result = cli("analysis", "collect", f"{GED}#@I1@")
+    assert result.exit_code == 0, result.output
+    assert f"# Genea preview: {RUN}" in result.output
+    assert "Zistiť dátum úmrtia." in result.output
+    analysis = store.load(env.kb, RUN)
+    assert analysis.kind == "collect" and analysis.person == "I1"
+    assert [p.operation for p in analysis.proposals] == ["cite_event", "add_note"]
+    withdrawn = cli("analysis", "withdraw", RUN, "p-2")
+    assert withdrawn.exit_code == 0, withdrawn.output
+    assert "Withdrew p-2" in withdrawn.output and f"# Genea preview: {RUN}" in withdrawn.output
+    again = cli("analysis", "collect", "I1")  # a rebuild keeps the withdrawal
+    assert [p.status for p in store.load(env.kb, RUN).proposals] == ["active", "withdrawn"], again.output
+
+
+def test_apply_dispatches_collect(cli, env):  # noqa: F811
+    dry = cli("analysis", "apply", NAME, "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    assert f"# Genea preview: {NAME}" in dry.output and env.fake.history == []
+    no = cli("analysis", "apply", NAME, input="n\n")
+    assert no.exit_code == 1 and "Nothing was written." in no.output
+    assert no.output.index("# Genea preview:") < no.output.index("Gramps Web?")
+    done = cli("analysis", "apply", NAME, "--yes")
+    assert done.exit_code == 0, done.output
+    assert PR_URL in done.output and store.load(env.kb, NAME).transaction is not None
+    _merge_to_main(env)
+    undone = cli("analysis", "undo", NAME, "--yes")
+    assert undone.exit_code == 0, undone.output
+    assert store.load(env.kb, NAME).transaction is None
+
+
+@pytest.mark.parametrize("command", ["propose", "build", "decide", "review"])
+def test_removed_commands_are_gone(cli, command):
+    result = cli("analysis", command, "--help")
+    assert result.exit_code != 0

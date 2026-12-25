@@ -151,18 +151,6 @@ class AnalysisUpdate(ToolResult):
     status: str | None = None
 
 
-class BuildResult(ToolResult):
-    name: str
-    version: int
-    iteration: str
-    diff: str
-    report: str
-    applied: list[str]
-    stale: list[str]
-    checks: int
-    message: str
-
-
 class AnalysisSummary(BaseModel):
     name: str
     scope: ScopeSpec
