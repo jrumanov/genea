@@ -217,6 +217,9 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
     if not proposals:
         raise ToolError(f"{name} has no active proposals to apply.")
     scope = load_scope(ctx.kb, name)
+    if not scope.changes:
+        raise ToolError(f"scope.json is from an older run; run `genea analysis collect "
+                        f"{analysis.person or scope.person.get('gramps_id', '')}` again.")
     repo, ged_rel = _repo(ctx, analysis.ged_file, run)
     with _client(ctx, analysis.ged_file, transport) as client:
         try:
@@ -255,9 +258,10 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
         at = store.now()
         gids = {obj["handle"]: obj["gramps_id"] for _, obj in plan.adds}
         olds = {h: old.get("gramps_id") for (_, h), (old, _) in plan.updates.items()}
+        posted = {c["handle"] for c in changes}
         for p in proposals:
             objects = [WrittenObject(kind=k, handle=h, gramps_id=gids.get(h) or olds.get(h), created=c, transaction=tid)
-                       for k, h, c in dict.fromkeys(plan.touched.get(p.id, []))]
+                       for k, h, c in dict.fromkeys(plan.touched.get(p.id, [])) if h in posted]
             p.status, p.stale_reason, p.error = "written", None, None
             p.written = WriteRecord(at=at, objects=objects)
         analysis.transaction = tid

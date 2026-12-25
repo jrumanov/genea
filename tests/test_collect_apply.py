@@ -238,3 +238,31 @@ def test_dry_run_posts_nothing(env):
     result = _apply(env, dry_run=True)
     assert _posts(env.fake) == [] and env.prs == []
     assert "changes" in result.message
+
+
+def test_event_already_citing_is_not_recorded(env):
+    env.fake.objects["events"]["em"]["citation_list"] = ["cold"]
+    (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    git(env.repo, "commit", "-am", "cited")
+    git(env.repo, "push", "origin", "main")
+    analysis = store.load(env.kb, NAME)
+    for p in analysis.proposals:
+        if p.id not in ("p-3", "p-5"):
+            p.status = "withdrawn"
+    store.save(env.kb, analysis)
+    _apply(env)
+    handles = {c["obj_handle"] for c in env.fake.history[-1]["changes"]}
+    assert "em" not in handles
+    p3 = next(p for p in store.load(env.kb, NAME).proposals if p.id == "p-3")
+    assert p3.written.objects == []
+    assert all(o.handle in handles for p in store.load(env.kb, NAME).proposals if p.written
+               for o in p.written.objects)
+
+
+def test_old_scope_without_changes_refused(env):
+    scope = _scope()
+    scope.changes = {}
+    (store.analysis_dir(env.kb, NAME) / "scope.json").write_text(scope.model_dump_json(), encoding="utf-8")
+    with pytest.raises(ToolError, match="scope.json is from an older run; run `genea analysis collect I1` again"):
+        _apply(env)
+    assert _posts(env.fake) == []
