@@ -134,7 +134,7 @@ def _first_run(kb: KnowledgeBase, folder: Path, name: str, ged_file: str, scope:
 
 
 def _readings(folder: Path, count: int) -> tuple[dict[int, Reading], list[str]]:
-    """Valid readings by job number, and the job files without one (an invalid reading file is deleted)."""
+    """Valid readings by job number, and the job files without one (an invalid reading file stays on disk and counts as missing)."""
     found, missing = {}, []
     for i in range(1, count + 1):
         path = folder / "readings" / _job_name(i)

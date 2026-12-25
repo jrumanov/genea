@@ -1,3 +1,4 @@
+import re
 import copy
 import json
 import subprocess
@@ -197,6 +198,16 @@ def test_reused_citation_only_added_to_event_list(env):
     assert len(env.fake.objects["citations"]) == 1
 
 
+def test_apply_refuses_when_reused_citation_deleted(env):
+    del env.fake.objects["citations"]["cold"]
+    (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the deletion
+    git(env.repo, "commit", "-am", "delete citation")
+    git(env.repo, "push", "origin", "main")
+    with pytest.raises(ToolError, match="Gramps changed since the preview: citation cold.*genea analysis collect I1"):
+        _apply(env)
+    assert _posts(env.fake) == [] and env.prs == []
+
+
 def test_apply_stops_when_object_changed(env):
     env.fake.objects["events"]["em"]["change"] = 99
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the user's edit
@@ -292,6 +303,13 @@ def test_undo_run_reverts_everything(env):
     assert [p.status for p in analysis.proposals] == ["active"] * 5 + ["withdrawn"]
     assert all(p.written is None for p in analysis.proposals)
     assert len(env.prs) == prs + 1 and result.pr == PR_URL
+
+
+def test_undo_before_merge_names_own_pr(env):
+    _apply(env)
+    with pytest.raises(ToolError, match=re.escape(PR_URL) + ".*not merged"):
+        _undo(env)
+    assert env.fake.undone == []
 
 
 def test_undo_run_refuses_foreign_transaction(env):

@@ -143,6 +143,16 @@ def _build(plan: _Plan, proposals: list[Proposal], resolver: Resolver, source: s
                 places[p.payload["place"]] = resolver.place_handle(p.payload["place"], creatable=True)
             except ValueError as exc:
                 raise ToolError(f"{_NOTHING}: {p.id}: {exc}") from exc
+    reused = dict.fromkeys(p.payload["citation"] for p in proposals if p.operation in ("cite_event", "add_event")
+                           and p.payload["citation"] != "new" and not p.payload["citation"].startswith("new:"))
+    for handle in reused:  # the only handles written without having been read in this apply
+        try:
+            plan.client.get("citations", handle)
+        except GrampsError as exc:
+            if "404" not in str(exc):
+                raise ToolError(f"{_NOTHING}: citation {handle} could not be read: {exc}") from exc
+            raise ToolError(f"Gramps changed since the preview: citation {handle} is gone. "
+                            f"Run `genea analysis collect {plan.person}` again.") from exc
     plan.reserve(_counts(proposals, {k for k, v in places.items() if v is None}))
     new_cites: dict[str, str] = {}  # document -> its new citation in this run
 
@@ -317,7 +327,9 @@ def undo_collect(ctx, name: str, transport: httpx.BaseTransport | None = None,
         except GrampsError as exc:
             raise ToolError(f"Nothing was undone: the export failed: {exc}") from exc
         if not matches_main(repo, ged_rel, current):
-            raise ToolError("Nothing was undone: Gramps Web has changes that are not in main. "
+            prs = sorted({p.written.pr for p in written if p.written.pr})
+            own_pr = f" This run's own snapshot PR ({', '.join(prs)}) is probably not merged yet." if prs else ""
+            raise ToolError("Nothing was undone: Gramps Web has changes that are not in main." + own_pr + " "
                             f"If a genea or snapshot PR for this tree is open, merge it and `git pull`; otherwise run "
                             f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`; then try again.")
         try:
