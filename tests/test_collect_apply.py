@@ -385,10 +385,30 @@ def test_apply_refuses_when_stored_place_is_gone(env):
     assert len(env.fake.history) == 0
 
 
-def test_new_event_type_and_role_are_plain_strings(env):
-    # what Gramps Web returns for this server and what the live-tested write path sent
-    _apply(env, dry_run=False)
-    tx = env.fake.history[-1]["changes"]
-    event = next(c["new"] for c in tx if c["obj_class"] == "Event" and c["trans_type"] == "add")
-    person = next(c["new"] for c in tx if c["obj_class"] == "Person")
-    assert event["type"] == "Residence" and person["event_ref_list"][-1]["role"] == "Primary"
+def test_transaction_payload_is_raw_gramps(env):
+    # gramps-webapi builds `new` straight from raw Gramps JSON and diffs `old` against the stored raw object
+    _apply(env)
+    payload = env.fake.posted[-1]
+    event = next(c["new"] for c in payload if c["_class"] == "Event" and c["type"] == "add")
+    person = next(c for c in payload if c["_class"] == "Person")
+    assert event["type"] == {"_class": "EventType", "value": 42, "string": ""}  # Residence
+    assert person["new"]["event_ref_list"][-1]["role"] == {"_class": "EventRoleType", "value": 1, "string": ""}
+    assert person["old"]["event_ref_list"][0]["role"]["_class"] == "EventRoleType"
+    assert all(c["new"]["_class"] == c["_class"] for c in payload)
+    note = next(c["new"] for c in payload if c["_class"] == "Note")
+    assert note["type"] == {"_class": "NoteType", "value": 1, "string": ""}
+
+
+def test_fake_refuses_simplified_objects(env):
+    from genea.gramps.client import open_client
+    with open_client(env.kb, GED, env.fake.transport) as client:
+        old, _ = client.get("events", "eb")
+        bad_new = [{"type": "add", "_class": "Event", "handle": "x1", "old": None,
+                    "new": {"_class": "Event", "handle": "x1", "gramps_id": "E9", "type": "Baptism"}}]
+        with pytest.raises(Exception, match="500"):
+            client.post_transaction(bad_new)
+        bad_old = [{"type": "update", "_class": "Event", "handle": "eb", "old": old,
+                    "new": {**old, "_class": "Event", "description": "x"}}]
+        with pytest.raises(Exception, match="400"):
+            client.post_transaction(bad_old)
+    assert len(env.fake.history) == 0

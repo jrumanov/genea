@@ -8,6 +8,7 @@ appended to its citation_list. Every object that is updated is read again first,
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from genea.analysis.sourcenote import event_description
 from genea.collect.scope import TreeScope
 from genea.gramps.client import GrampsClient, GrampsError
 from genea.gramps.dates import to_gramps_date
+from genea.gramps.raw import RawError, to_raw
 from genea.gramps.resolve import TAG_TO_GRAMPS, Resolver
 from genea.gramps.snapshot import Exports, Runner, SnapshotError, default_runner, keep_main_head, matches_main, open_pr
 from genea.tools.base import ToolError
@@ -110,10 +112,17 @@ class _Plan:
         return kind, obj
 
     def changes(self) -> list[dict]:
-        out = [{"type": "add", "_class": obj["_class"], "handle": obj["handle"], "old": None, "new": obj}
-               for _, obj in self.adds]
-        out += [{"type": "update", "_class": CLASSES[kind], "handle": handle, "old": old, "new": new}
-                for (kind, handle), (old, new) in self.updates.items() if old != new]
+        """The payload of POST /api/transactions/: raw Gramps objects, `old` as the object is stored now."""
+        try:
+            out = [{"type": "add", "_class": obj["_class"], "handle": obj["handle"], "old": None,
+                    "new": to_raw(obj)} for _, obj in self.adds]
+            for (kind, handle), (old, new) in self.updates.items():
+                raw_old, raw_new = to_raw(old, CLASSES[kind]), to_raw(new, CLASSES[kind])
+                if raw_old != raw_new:
+                    out.append({"type": "update", "_class": CLASSES[kind], "handle": handle, "old": raw_old,
+                                "new": raw_new})
+        except RawError as exc:
+            raise ToolError(f"{_NOTHING}: {exc}") from exc
         return out
 
 
@@ -241,7 +250,8 @@ def _body(analysis: Analysis, written: list[Proposal], tid: int) -> str:
 
 
 def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, run: Runner = default_runner,
-                  dry_run: bool = False) -> ApplyResult:
+                  dry_run: bool = False, dump: Path | None = None) -> ApplyResult:
+    """`dump` (dry runs too) writes the exact POST /api/transactions/ payload to that file."""
     analysis = store.load(ctx.kb, name)
     if analysis.kind != "collect":
         raise ToolError(f"{name} is not a collect run.")
@@ -274,6 +284,8 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
         changes = plan.changes()
         if not changes:
             raise ToolError(f"{_NOTHING}: the active proposals of {name} change nothing in the tree.")
+        if dump is not None:
+            dump.write_text(json.dumps(changes, ensure_ascii=False, indent=1), encoding="utf-8")
         if dry_run:
             return ApplyResult(written=[], stale={}, failed={}, pr=None,
                                message=f"Dry run: {len(changes)} changes in one transaction would be written "
