@@ -116,6 +116,12 @@ def same_citation(existing_page: str, existing_notes: list[str], plain: str, cit
 _META = ("Review status:", "Doc type:", "People:")  # the lines every extracted .md carries before its text
 
 
+def perlite_url(settings: Settings, md_rel: Path | str) -> str:
+    stem = Path(md_rel).with_suffix("").as_posix().replace("03 documents", "03-documents")
+    folder, _, name = stem.rpartition("/")
+    return f"{settings.perlite_url_remote.rstrip('/')}/{folder}/{name.replace('-', '~')}"
+
+
 class CitationLinks:
     def __init__(self, settings: Settings, kb_root: Path, lookup: Callable[[str], str | None] | None = None):
         self.s, self.kb = settings, Path(kb_root)
@@ -167,9 +173,7 @@ class CitationLinks:
         return md.stem if text.startswith(("|", "*[", "[")) else text.lstrip("#").strip() or md.stem
 
     def _perlite(self, md: Path) -> str:
-        stem = md.with_suffix("").as_posix().replace("03 documents", "03-documents")
-        folder, _, name = stem.rpartition("/")
-        return f"{self.s.perlite_url_remote.rstrip('/')}/{folder}/{name.replace('-', '~')}"
+        return perlite_url(self.s, md)
 
     def _asset(self, image: Path) -> str | None:
         path = f"{self.s.immich_path_prefix.rstrip('/')}/{image.as_posix()}"
