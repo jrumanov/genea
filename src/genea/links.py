@@ -9,6 +9,7 @@ import json
 import re
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import NamedTuple
 from pathlib import Path
 
@@ -19,6 +20,76 @@ from genea.tools.models import SourceRef
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".tif", ".tiff")
 _URL = re.compile(r"https?://\S+")
 _IMAGE_EXT = r"\.(?:jpe?g|png|tiff?)"
+
+
+_HEADING = re.compile(r"^#{2,4} *Page +(\S+)", re.M)
+
+
+class PageImagesError(Exception):
+    def __init__(self, md_rel: Path, families: list[str]):
+        self.md_rel, self.families = md_rel, families
+        super().__init__(f"{md_rel.as_posix()}: images of different page kinds match ({', '.join(families)})")
+
+
+@dataclass
+class PageImages:
+    images: list[tuple[str, Path]] = field(default_factory=list)  # (label, kb-relative image)
+    warnings: list[str] = field(default_factory=list)
+
+
+def _family(token: str) -> str:
+    return "digits" if token.isdigit() else "letter" if len(token) == 1 else "letter+digits"
+
+
+def page_images(kb_root: Path, md_rel: Path) -> PageImages:
+    """The page images of a document: those named by its `### Page <token>` headings, else the files named like
+    the document (name.jpg, else name_1.jpg, name-a2.tif ...). The label is "" for a single image, else " <token>"."""
+    kb_root, md_rel = Path(kb_root), Path(md_rel)
+    stem, folder = md_rel.stem, md_rel.parent
+    try:
+        files = sorted(f for f in (kb_root / folder).iterdir()
+                       if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES)
+    except OSError:
+        return PageImages()
+    try:
+        text = (kb_root / md_rel).read_text(encoding="utf-8")
+    except OSError:
+        text = ""
+    pattern = re.compile(rf"^{re.escape(stem)}[-_ ]?(?P<tok>\d+|[a-z]\d*){_IMAGE_EXT}$", re.I)
+
+    def own_md(f: Path) -> bool:
+        return (kb_root / folder / (f.stem + ".md")).is_file()
+
+    def label(tokens: list[str]) -> list[str]:
+        return [""] if len(tokens) == 1 else [" " + t for t in tokens]
+
+    tokens = list(dict.fromkeys(_HEADING.findall(text)))
+    if tokens:
+        found: list[tuple[str, Path]] = []
+        warnings: list[str] = []
+        used: set[Path] = set()
+        for tok in tokens:
+            bases = [stem] + ([stem[:-1]] if stem and tok.lower().startswith(stem[-1].lower()) else [])
+            hit = next((f for f in files for b in bases
+                        if re.fullmatch(rf"{re.escape(b)}[-_ ]?{re.escape(tok)}", f.stem, re.I)), None)
+            if hit is None:
+                warnings.append(f"{md_rel.as_posix()}: page {tok} has no image")
+            else:
+                found.append((tok, folder / hit.name))
+                used.add(hit)
+        warnings += [f"{md_rel.as_posix()}: image {f.name} has no Page heading"
+                     for f in files if f not in used and pattern.match(f.name) and not own_md(f)]
+        return PageImages([(lab, path) for lab, (_, path) in zip(label([t for t, _ in found]), found)], warnings)
+
+    for f in files:
+        if f.stem == stem:
+            return PageImages([("", folder / f.name)])
+    found2 = [(m["tok"].lower(), f) for f in files if (m := pattern.match(f.name)) and not own_md(f)]
+    families = list(dict.fromkeys(_family(t) for t, _ in found2))
+    if len(families) > 1:
+        raise PageImagesError(md_rel, families)
+    found2.sort(key=lambda x: (x[0].rstrip("0123456789"), int(x[0].lstrip("abcdefghijklmnopqrstuvwxyz") or 0)))
+    return PageImages([(lab, folder / f.name) for lab, (_, f) in zip(label([t for t, _ in found2]), found2)])
 
 
 def _urls(page: str) -> set[str]:
@@ -56,7 +127,7 @@ class CitationLinks:
         stem = Path(ref.file).with_suffix("")
         lines: list[str] = []
         if self.s.immich_url_remote:
-            for label, image in self._images(stem):
+            for label, image in page_images(self.kb, stem.with_suffix(".md")).images:
                 if asset := self._asset(image):
                     lines.append(f"immich{label}: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
         md = stem.with_suffix(".md")
@@ -83,20 +154,6 @@ class CitationLinks:
         except OSError:
             return None
         return md.stem if text.startswith(("|", "*[", "[")) else text.lstrip("#").strip() or md.stem
-
-    def _images(self, stem: Path) -> list[tuple[str, Path]]:
-        """The image of a document: the file of the same name, else its scanned sides (namea1.jpg, name_a1.jpg,
-        name-a1.jpg, then a2, ...)."""
-        for ext in IMAGE_SUFFIXES:
-            if (self.kb / stem.with_suffix(ext)).is_file():
-                return [("", stem.with_suffix(ext))]
-        folder = self.kb / stem.parent
-        if not folder.is_dir():
-            return []
-        side = re.compile(rf"^{re.escape(stem.name)}[-_]?a(\d+){_IMAGE_EXT}$", re.I)
-        found = sorted(((int(m.group(1)), f.name) for f in folder.iterdir() if (m := side.match(f.name))))
-        sides = [(f" a{n}", stem.parent / name) for n, name in found]
-        return sides if len(sides) > 1 else [("", path) for _, path in sides]
 
     def _perlite(self, md: Path) -> str:
         stem = md.with_suffix("").as_posix().replace("03 documents", "03-documents")

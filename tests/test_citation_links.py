@@ -1,3 +1,4 @@
+from pathlib import Path
 import pytest
 from genea.config import Settings
 from genea.links import Cite, CitationLinks, same_citation
@@ -59,7 +60,7 @@ def test_sides_named_without_an_underscore_are_found_too(tmp_path):
     kb = make_kb(tmp_path, stem + ".md", stem + "a1.jpg", stem + "a2.jpg", stem + "b1.jpg")
     seen = []
     CitationLinks(settings(), kb, lookup=lambda p: seen.append(p[-6:]) or "x").cite(SourceRef(file=stem + ".md"))
-    assert seen == ["a1.jpg", "a2.jpg"]
+    assert seen == ["a1.jpg", "a2.jpg", "b1.jpg"]
 
 
 def test_sides_named_with_a_hyphen_are_found_too(tmp_path):
@@ -201,3 +202,64 @@ def test_a_document_not_in_immich_yet_is_reported(tmp_path):
     links.cite(SourceRef(file=MD))
     [warning] = links.warnings()
     assert "Not in Immich" in warning and "1870_02_06-novak_d039" in warning
+
+
+from genea.links import PageImagesError, page_images
+
+
+def _folder(tmp_path, files, md_text="# T\n"):
+    for n in files:
+        (tmp_path / n).write_text(md_text if n.endswith(".md") else "")
+
+
+@pytest.mark.parametrize("files, expected", [
+    (["d.md", "d.jpg", "d_1.jpg"], [("", "d.jpg")]),
+    (["d.md", "d_1.jpg", "d_2.jpg", "d_10.jpg"], [(" 1", "d_1.jpg"), (" 2", "d_2.jpg"), (" 10", "d_10.jpg")]),
+    (["d.md", "da.jpg", "db.JPG"], [(" a", "da.jpg"), (" b", "db.JPG")]),
+    (["d.md", "d-a1.tif", "d-a2.tif"], [(" a1", "d-a1.tif"), (" a2", "d-a2.tif")]),
+    (["d.md", "d 1.png"], [("", "d 1.png")]),
+    (["d.md", "d_1.jpg", "d_2.jpg", "d2.md"], [(" 1", "d_1.jpg"), (" 2", "d_2.jpg")]),
+])
+def test_page_images(tmp_path, files, expected):
+    _folder(tmp_path, files)
+    got = page_images(tmp_path, Path("d.md"))
+    assert [(lab, p.name) for lab, p in got.images] == expected
+    assert got.warnings == []
+
+
+def test_headings_name_the_pages(tmp_path):
+    _folder(tmp_path, ["d.md", "d-000.jpg", "d-001.jpg"],
+            "# T\n### Page 000 (envelope front)\n### Page 001 (letter p.1)\n")
+    got = page_images(tmp_path, Path("d.md"))
+    assert [(lab, p.name) for lab, p in got.images] == [(" 000", "d-000.jpg"), (" 001", "d-001.jpg")]
+
+
+def test_heading_token_overlaps_stem(tmp_path):
+    _folder(tmp_path, ["d_1050a.md", "d_1050a1.jpg", "d_1050a2.jpg"], "# T\n### Page a1\n### Page a2\n")
+    got = page_images(tmp_path, Path("d_1050a.md"))
+    assert [(lab, p.name) for lab, p in got.images] == [(" a1", "d_1050a1.jpg"), (" a2", "d_1050a2.jpg")]
+
+
+def test_heading_without_image_warns(tmp_path):
+    _folder(tmp_path, ["d.md", "d-000.jpg", "d-001.jpg"], "### Page 000\n### Page 001\n### Page 002\n")
+    got = page_images(tmp_path, Path("d.md"))
+    assert [p.name for _, p in got.images] == ["d-000.jpg", "d-001.jpg"]
+    assert len(got.warnings) == 1 and "002" in got.warnings[0]
+
+
+def test_page_image_without_heading_warns(tmp_path):
+    _folder(tmp_path, ["d.md", "d-000.jpg", "d-001.jpg"], "### Page 000\n")
+    got = page_images(tmp_path, Path("d.md"))
+    assert [p.name for _, p in got.images] == ["d-000.jpg"]
+    assert len(got.warnings) == 1 and "d-001.jpg" in got.warnings[0]
+
+
+def test_other_documents_stem_is_not_a_page(tmp_path):
+    _folder(tmp_path, ["d.md", "db.md", "db.jpg"])
+    assert page_images(tmp_path, Path("d.md")).images == []
+
+
+def test_mixed_token_families_raise(tmp_path):
+    _folder(tmp_path, ["d.md", "d_1.jpg", "d_a.jpg"])
+    with pytest.raises(PageImagesError):
+        page_images(tmp_path, Path("d.md"))
