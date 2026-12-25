@@ -122,6 +122,11 @@ Expected: all pass.
   label `""` for a single image, else `" <token>"` (e.g. `" a1"`, `" 2"`, `" b"`). Raises
   `PageImagesError(md_rel, families: list[str])` when images of more than one token family match.
 - `CitationLinks.cite` uses `page_images` (one image → label `""`).
+- `page_images` first reads the .md's `### Page <token>` headings (regex `^#{2,4} *Page +(\S+)`); with headings the
+  images come from them (token appended to the stem, or to the stem minus its last character when the token starts with
+  it: `1050a` + `a2` → `1050a2`; optional `-`/`_`/space before the token); missing images and page-like images without a
+  heading are returned as warnings: return type becomes `PageImages(images: list[tuple[str, Path]], warnings: list[str])`.
+  Without headings the file-name rules below apply.
 
 - [ ] **Step 1: Write the failing tests** (`tmp_path` folders with empty files)
 
@@ -136,6 +141,10 @@ Expected: all pass.
 ])
 def test_page_images(tmp_path, files, expected): ...
 
+def test_headings_name_the_pages(tmp_path):     # '### Page 000 (envelope front)', '### Page 001 (letter p.1)' + d-000.jpg, d-001.jpg
+def test_heading_token_overlaps_stem(tmp_path): # d_1050a.md with '### Page a1', '### Page a2' + d_1050a1.jpg, d_1050a2.jpg
+def test_heading_without_image_warns(tmp_path): # '### Page 002' and no d-002.jpg → warning, other pages kept
+def test_page_image_without_heading_warns(tmp_path):
 def test_other_documents_stem_is_not_a_page(tmp_path):   # d.md + db.md + db.jpg → [] for d.md
 def test_mixed_token_families_raise(tmp_path):            # d_1.jpg + d_a.jpg → PageImagesError
 ```

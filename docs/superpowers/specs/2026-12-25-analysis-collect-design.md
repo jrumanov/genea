@@ -111,7 +111,17 @@ continues from the first step without a result. A new run of the same person sta
 
 ### Step 2: page images (code)
 
-For each selected .md, find every image belonging to it, in this order:
+For each selected .md, find every image belonging to it. The pages are usually written in the .md itself
+(user, 2026-12-25), as headings `### Page <token> (<label>)` — e.g. `### Page 001 (letter p.1)` → `...-001.jpg`,
+`### Page a2 (back)` in `..._1050a.md` → `..._1050a2.jpg`, `### Page b`. When the .md has such headings:
+
+- each heading's token is matched to the image in the same folder whose stem is the document's stem, or the stem
+  with an overlapping last character (`1050a` + `a2` → `1050a2`), followed by an optional `-`/`_`/space and the token;
+- the page label in the note is the token; order follows the headings;
+- a heading with no image is a warning (listed, run continues); an image that looks like a page but has no heading is
+  listed as a warning too, never silently added.
+
+Only when the .md has no page headings, fall back to file names, in this order:
 
 1. The image with the same stem (`name.jpg`).
 2. Otherwise the pages: same stem, an optional separator (`-`, `_`, space), then a page token, then an image extension.
