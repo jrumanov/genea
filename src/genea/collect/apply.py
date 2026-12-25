@@ -132,18 +132,29 @@ def _counts(proposals: list[Proposal], places: set[str]) -> dict[str, int]:
     return counts
 
 
-def _build(plan: _Plan, proposals: list[Proposal], resolver: Resolver, source: str) -> None:
+def _build(plan: _Plan, proposals: list[Proposal], source: str) -> None:
     unknown = [p.id for p in proposals if p.operation not in ("cite_event", "add_event", "add_note")]
     if unknown:
         raise ToolError(f"{_NOTHING}: {', '.join(unknown)} are not collect proposals.")
     places: dict[str, str | None] = {}
     for p in proposals:
         if p.operation == "add_event" and p.payload.get("place") and p.payload["place"] not in places:
-            m = resolver.match_place(p.payload["place"])
-            if m.candidates:
-                raise ToolError(f"{_NOTHING}: {p.id}: place {m.value!r} matches several places in Gramps "
-                                f"({', '.join(m.candidates)}); fix the place in Gramps or withdraw {p.id}.")
-            places[p.payload["place"]] = m.handle
+            name, match = p.payload["place"], p.payload.get("place_match")
+            if match is None:
+                raise ToolError(f"{_NOTHING}: {p.id} has no place match from the preview; run "
+                                f"`genea analysis collect {plan.person}` again.")
+            if match.get("candidates"):
+                raise ToolError(f"{_NOTHING}: {p.id}: place {name!r} matches several places in Gramps "
+                                f"({', '.join(match['candidates'])}); fix the place in Gramps or withdraw {p.id}.")
+            if match.get("handle"):  # the place the preview showed, never a new lookup
+                try:
+                    plan.client.get("places", match["handle"])
+                except GrampsError as exc:
+                    if "404" not in str(exc):
+                        raise ToolError(f"{_NOTHING}: place {match['handle']} could not be read: {exc}") from exc
+                    raise ToolError(f"Gramps changed since the preview: place {match.get('title') or name} is gone. "
+                                    f"Run `genea analysis collect {plan.person}` again.") from exc
+            places[name] = match.get("handle")
     reused = dict.fromkeys(p.payload["citation"] for p in proposals if p.operation in ("cite_event", "add_event")
                            and p.payload["citation"] != "new" and not p.payload["citation"].startswith("new:"))
     for handle in reused:  # the only handles written without having been read in this apply
@@ -259,7 +270,7 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
         except ValueError as exc:
             raise ToolError(f"{_NOTHING}: {exc}") from exc
         plan = _Plan(client, scope, analysis.person or scope.person.get("gramps_id", ""))
-        _build(plan, proposals, resolver, source)
+        _build(plan, proposals, source)
         changes = plan.changes()
         if not changes:
             raise ToolError(f"{_NOTHING}: the active proposals of {name} change nothing in the tree.")

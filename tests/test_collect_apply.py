@@ -91,7 +91,8 @@ def _proposals():
                                  "page": "old", "note": None}),
         _p("p-4", "add_event", {"owner": "person", "tag": "RESI", "date": "1900", "place": "Košice",
                                 "address": "Hlavná 1", "note": "Býval tam.", "doc": DOC, "citation": f"new:{DOC}",
-                                "page": "Krst", "note_links": None}),
+                                "page": "Krst", "note_links": None,
+                                "place_match": {"handle": None, "title": None, "candidates": []}}),
         _p("p-5", "add_note", {"text": "TODO: find the death", "kind": "todo"}),
         _p("p-6", "add_note", {"text": "withdrawn text", "kind": "note"}, status="withdrawn"),
     ]
@@ -336,10 +337,15 @@ def _hodolany(env, *names):
         env.fake.add("places", {"handle": f"ph{n}", "gramps_id": f"P00{n}", "title": name,
                                 "name": {"_class": "PlaceName", "value": name}, "profile": {"name": name}})
     _merge_to_main(env)  # the places are in main too
+    if len(names) == 1:  # what the preview stored (see resolve_places)
+        match = {"handle": "ph50", "title": names[0], "candidates": [], "suffix": True}
+    else:
+        match = {"handle": None, "title": None, "candidates": [f"{x} (P00{n})" for n, x in enumerate(names, 50)]}
     analysis = store.load(env.kb, NAME)
     for p in analysis.proposals:
         if p.operation == "add_event":
             p.payload["place"] = "Hodolany"
+            p.payload["place_match"] = match
     store.save(env.kb, analysis)
 
 
@@ -356,6 +362,25 @@ def test_apply_uses_existing_place_with_longer_name(env):
 def test_apply_refuses_place_matching_several(env):
     _hodolany(env, "Olomouc - Hodolany", "Prostějov - Hodolany")
     with pytest.raises(ToolError, match="several places"):
+        _apply(env)
+    assert len(env.fake.history) == 0
+
+
+def test_apply_uses_the_stored_place_not_a_new_lookup(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    env.fake.add("places", {"handle": "phx", "gramps_id": "P0099", "title": "Hodolany",
+                            "name": {"_class": "PlaceName", "value": "Hodolany"}, "profile": {"name": "Hodolany"}})
+    _merge_to_main(env)  # an exact match now exists, but the preview showed ph50
+    _apply(env)
+    o = env.fake.objects
+    assert o["events"][o["people"]["i1"]["event_ref_list"][1]["ref"]]["place"] == "ph50"
+
+
+def test_apply_refuses_when_stored_place_is_gone(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    del env.fake.objects["places"]["ph50"]
+    _merge_to_main(env)
+    with pytest.raises(ToolError, match="Gramps changed since the preview"):
         _apply(env)
     assert len(env.fake.history) == 0
 

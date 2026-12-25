@@ -71,12 +71,18 @@ def _date_key(ev: ScopeEvent) -> tuple:
     return (0 if d[2] else 1, d[2], d[1], d[0])
 
 
-def _links_note(doc: SelectedDoc, links: CitationLinks) -> str | None:
-    lines = []
+def immich_links(doc: SelectedDoc, links: CitationLinks) -> list[tuple[str, str]]:
+    """(page label, Immich URL) of each page image of the document that Immich knows."""
+    out = []
     if links.s.immich_url_remote:
         for label, image in doc.images:
             if asset := links._asset(Path(image)):
-                lines.append(f"immich{label}: {links.s.immich_url_remote.rstrip('/')}/photos/{asset}")
+                out.append((label, f"{links.s.immich_url_remote.rstrip('/')}/photos/{asset}"))
+    return out
+
+
+def _links_note(doc: SelectedDoc, links: CitationLinks) -> str | None:
+    lines = [f"immich{label}: {url}" for label, url in immich_links(doc, links)]
     if doc.perlite:
         lines.append(f"perlite: {doc.perlite}")
     return note_text("\n".join(lines)) if lines else None
@@ -176,4 +182,5 @@ def resolve_places(proposals: list[Proposal], resolver: Resolver) -> None:
     for p in proposals:
         if p.operation == "add_event" and p.payload.get("place"):
             m = resolver.match_place(p.payload["place"])
-            p.payload["place_match"] = {"handle": m.handle, "title": m.title, "candidates": m.candidates}
+            p.payload["place_match"] = {"handle": m.handle, "title": m.title, "candidates": m.candidates,
+                                     "suffix": m.suffix}

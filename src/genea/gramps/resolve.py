@@ -70,6 +70,7 @@ class PlaceMatch:
     handle: str | None = None
     title: str | None = None  # the matched place's name in Gramps
     candidates: list[str] = field(default_factory=list)  # several places fit: nothing is guessed
+    suffix: bool = False  # found by the name ending " - <value>", not by an exact name
 
     @property
     def new(self) -> bool:
@@ -96,18 +97,20 @@ class Resolver:
         return self._sources
 
     def match_place(self, value: str) -> PlaceMatch:
-        """A Gramps id, else an exact name/title, else a unique place named "<value> - ..." or "... - <value>"
-        (case and accents ignored); several such places are candidates, none means a new place."""
+        """A Gramps id, else an exact name/title, else a unique place named "... - <value>" (both with case and
+        accents ignored); several such places are candidates, none means a new place. A parent place "<value> -
+        ..." is never matched: "Olomouc" is not "Olomouc - Hodolany"."""
+        suffix = False
         if _PLACE_ID.match(value):
             hits = [p for p in self.places if p.get("gramps_id") == value]
         else:
-            hits = [p for p in self.places if value in place_names(p)]
+            key = fold(value)
+            hits = [p for p in self.places if any(fold(n) == key for n in place_names(p))]
             if not hits:
-                key = fold(value)
-                hits = [p for p in self.places
-                        if any(fold(n).endswith(f" - {key}") or fold(n).startswith(f"{key} - ") for n in place_names(p))]
+                suffix = True
+                hits = [p for p in self.places if any(fold(n).endswith(f" - {key}") for n in place_names(p))]
         if len(hits) == 1:
-            return PlaceMatch(value, hits[0]["handle"], (place_names(hits[0]) or [value])[0])
+            return PlaceMatch(value, hits[0]["handle"], (place_names(hits[0]) or [value])[0], suffix=suffix)
         return PlaceMatch(value, candidates=[f"{(place_names(p) or ['?'])[0]} ({p.get('gramps_id')})" for p in hits])
 
     def place_handle(self, value: str, creatable: bool = False) -> str | None:

@@ -6,6 +6,7 @@ from genea.analysis.models import Proposal
 from genea.analysis.preview import EventBlock, Group, Item
 from genea.analysis.sourcenote import event_description
 from genea.collect.build import ExistingCitations
+from genea.collect.reading import Doubt
 from genea.collect.scope import ScopeEvent, TreeScope
 
 
@@ -112,5 +113,22 @@ def _place(pl: dict) -> tuple[str, list[str]]:
         return f"place {name}", [f"ERROR: place {name!r} matches several places in Gramps "
                                  f"({', '.join(match['candidates'])}); apply refuses"]
     if match.get("handle"):
-        return f"{match.get('title') or name} (in Gramps)", []
+        flags = [f"WARNING: place matched by name ending: {match.get('title')}"] if match.get("suffix") else []
+        return f"{match.get('title') or name} (in Gramps)", flags
     return f"+ new place {name}", []
+
+
+def doubts_section(doubts: list[tuple[str, list[Doubt]]], links: dict[str, list[tuple[str, str]]]) -> list[str]:
+    """The "Reading doubts" section: per document, what the reader was unsure of in the transcription, with the
+    Immich link of the page (or of every page). Review only: doubts never become proposals."""
+    out: list[str] = []
+    for doc, items in doubts:
+        if not items:
+            continue
+        out += [f"### {doc}", ""]
+        for d in items:
+            pages = [(label, url) for label, url in links.get(doc, []) if d.page is None or label == d.page]
+            out.append(f"- [{d.page or 'whole document'}] {d.text}")
+            out += [f"  - immich{label}: {url}" for label, url in pages] or ["  - no Immich link"]
+        out.append("")
+    return ["## Reading doubts", "", *out] if out else []

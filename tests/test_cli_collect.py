@@ -87,6 +87,34 @@ def test_collect_with_readings_prints_preview(cli, env, tmp_path):  # noqa: F811
     assert [p.status for p in store.load(env.kb, RUN).proposals] == ["active", "withdrawn"], again.output
 
 
+def test_reread_rebuilds_job_and_deletes_reading(cli, env, tmp_path):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    assert _store(cli, tmp_path, _reading()).exit_code == 0
+    folder = store.analysis_dir(env.kb, RUN)
+    (env.kb.root / DOC_A).write_text("# Krst Jána\n\nDoc type: certificate\nPeople: I1 (child, target)\n\n"
+                                     "Narodil sa v Brne, opravené.\n", encoding="utf-8")
+    result = cli("analysis", "reread", RUN, "001")
+    assert result.exit_code == 0, result.output
+    assert "Rebuilt jobs/001.json and deleted readings/001.json" in result.output
+    job = json.loads((folder / "jobs" / "001.json").read_text(encoding="utf-8"))
+    assert "opravené" in job["text"] and job["doc"]["path"] == DOC_A
+    assert not (folder / "readings" / "001.json").exists()
+    again = cli("analysis", "collect", "I1")
+    assert again.exit_code == 3 and "001.json" in again.output
+    assert cli("analysis", "reread", RUN, DOC_A).exit_code == 0  # by document path too
+    assert cli("analysis", "reread", RUN, "docs/nope.md").exit_code == 1
+
+
+def test_preview_lists_reading_doubts_without_notes(cli, env, tmp_path):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    doubts = [{"page": None, "text": "Strojový prepis (NOT REVIEWED)."}]
+    assert _store(cli, tmp_path, _reading(todos=[], doubts=doubts)).exit_code == 0
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 0, result.output
+    assert "## Reading doubts" in result.output and "Strojový prepis (NOT REVIEWED)." in result.output
+    assert [p.operation for p in store.load(env.kb, RUN).proposals] == ["cite_event"]
+
+
 def test_apply_dispatches_collect(cli, env):  # noqa: F811
     dry = cli("analysis", "apply", NAME, "--dry-run")
     assert dry.exit_code == 0, dry.output

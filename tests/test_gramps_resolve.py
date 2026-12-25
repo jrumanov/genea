@@ -80,10 +80,21 @@ def _places(fake, *names):
 def test_place_part_of_a_longer_name_matches(resolver, fake):
     _places(fake, "Olomouc - Hodolany", "Košice - Staré Mesto")
     m = resolver.match_place("Hodolany")
-    assert m.handle == "pp10" and m.title == "Olomouc - Hodolany" and not m.new
-    assert resolver.match_place("košice").handle == "pp11"  # "<name> - ..." too, case-insensitive
-    assert resolver.match_place("STARE MESTO").handle == "pp11"  # accents ignored
+    assert m.handle == "pp10" and m.title == "Olomouc - Hodolany" and not m.new and m.suffix
+    assert resolver.match_place("STARE MESTO").handle == "pp11"  # case and accents ignored
     assert resolver.place_handle("Hodolany", creatable=True) == "pp10"
+
+
+def test_parent_name_never_matches_a_child_place(resolver, fake):
+    _places(fake, "Olomouc - Hodolany")
+    assert resolver.match_place("Olomouc").new
+    assert resolver.match_place("olomouc - hodolany").handle == "pp10"
+
+
+def test_exact_match_ignores_case_and_accents(resolver, fake):
+    _places(fake, "Košice")
+    m = resolver.match_place("KOSICE")
+    assert m.handle == "pp10" and not m.suffix
 
 
 def test_exact_place_name_wins_over_a_longer_one(resolver, fake):

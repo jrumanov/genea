@@ -56,3 +56,17 @@ def test_validate_rejects_bad_conflict_date():
     assert r is None and errors
     c = {"key": "person:eb", "field": "place", "document_value": "Brno"}
     assert validate_reading(raw(conflicts=[c]), job())[1] == []
+
+
+def test_doubts_are_optional_for_old_readings():
+    r, errors = validate_reading(raw(), job())
+    assert errors == [] and r.doubts == []
+
+
+def test_doubt_page_must_be_a_page_of_the_document():
+    j = job()
+    j.doc["images"] = [["a1", "x_a1.jpg"], ["a2", "x_a2.jpg"]]
+    r, errors = validate_reading(raw(doubts=[{"page": "a2", "text": "Nejasné."}, {"page": None, "text": "Prepis."}]), j)
+    assert errors == [] and [d.page for d in r.doubts] == ["a2", None]
+    r, errors = validate_reading(raw(doubts=[{"page": "a3", "text": "Nejasné."}]), j)
+    assert r is None and "doubts: page 'a3'" in errors[0]

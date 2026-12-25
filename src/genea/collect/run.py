@@ -16,8 +16,8 @@ import httpx
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal, ScopeSpec
 from genea.analysis.preview import render_preview
-from genea.collect.build import ExistingCitations, build_proposals, resolve_places
-from genea.collect.preview import collect_preview
+from genea.collect.build import ExistingCitations, build_proposals, immich_links, resolve_places
+from genea.collect.preview import collect_preview, doubts_section
 from genea.collect.reading import Job, Reading, validate_reading
 from genea.collect.scope import TreeScope, read_scope
 from genea.collect.select import SelectedDoc, select_documents
@@ -244,7 +244,16 @@ def preview_text(kb: KnowledgeBase, name: str, existing: ExistingCitations | Non
     analysis = store.load(kb, name)
     scope = load_scope(kb, name)
     active = [p for p in analysis.proposals if p.status == "active"]
-    return render_preview(name, collect_preview(scope, active, existing or ExistingCitations({})))
+    text = render_preview(name, collect_preview(scope, active, existing or ExistingCitations({})))
+    folder = store.analysis_dir(kb, name)
+    if not (folder / "documents.json").is_file():
+        return text
+    docs = _docs(folder)
+    found, _ = _readings(folder, len(docs))
+    links = CitationLinks(kb.settings, kb.root)
+    doubts = [(docs[i - 1].path, found[i].doubts) for i in sorted(found) if found[i].doubts]
+    section = doubts_section(doubts, {d.path: immich_links(d, links) for d in docs if d.path in dict(doubts)})
+    return "\n".join([text.rstrip("\n"), "", *section]) if section else text
 
 
 def store_reading(kb: KnowledgeBase, name: str, raw: str, file_name: str | None = None) -> tuple[str | None, list[str]]:
@@ -273,3 +282,30 @@ def store_reading(kb: KnowledgeBase, name: str, raw: str, file_name: str | None 
         return job_file, errors
     store.write_atomic(folder / "readings" / job_file, reading.model_dump_json(indent=2))
     return job_file, []
+
+
+def reread(kb: KnowledgeBase, name: str, target: str) -> tuple[str, bool]:
+    """After a correction of a document's .md: rebuild its job (same number, the current text and the scope as last
+    read) and delete its reading, so the next collect asks for it again. (job file, whether a reading was deleted)."""
+    folder = store.analysis_dir(kb, name)
+    if not (folder / "documents.json").is_file():
+        raise ToolError(f"{name} has no documents.json; run `genea analysis collect` first.")
+    docs = _docs(folder)
+    wanted = target.replace("\\", "/")
+    number = None
+    for i, d in enumerate(docs, 1):
+        if wanted in (d.path, _job_name(i), _job_name(i)[:-5]) or (wanted.isdigit() and int(wanted) == i):
+            number = i
+    if number is None:
+        raise ToolError(f"{target!r} is neither a document nor a job of {name}; give a job number like 001 or "
+                        "the document path from the job file.")
+    doc = docs[number - 1]
+    if not (kb.root / doc.path).is_file():
+        raise ToolError(f"{doc.path} does not exist any more.")
+    scope = TreeScope.model_validate_json((folder / "scope.json").read_text(encoding="utf-8"))
+    _write_job(kb, folder, number, doc, scope)
+    reading = folder / "readings" / _job_name(number)
+    deleted = reading.is_file()
+    if deleted:
+        reading.unlink()
+    return _job_name(number), deleted

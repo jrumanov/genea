@@ -83,7 +83,7 @@ def _rows(items: list[Item], indent: str) -> list[str]:
 
 
 def _flags(items: list[Item]) -> str:
-    return "".join(f" {f}" if f.startswith("ERROR") else f" WARNING: {f}" for i in items for f in i.flags)
+    return "".join(f" {f}" if f.startswith(("ERROR", "WARNING")) else f" WARNING: {f}" for i in items for f in i.flags)
 
 
 def render_preview(name: str, groups: list[Group]) -> str:

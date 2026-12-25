@@ -62,6 +62,30 @@ def test_preview_shows_matched_existing_place():
     assert "Olomouc - Hodolany (in Gramps)" in out and "+0 places" in out and "new place" not in out
 
 
+def test_preview_warns_on_place_matched_by_name_ending():
+    out = text([_cite(), _add_event(match={"handle": "ph", "title": "Olomouc - Hodolany", "candidates": [],
+                                           "suffix": True})])
+    line = next(l for l in out.splitlines() if l.startswith("- + RESI"))
+    assert " WARNING: place matched by name ending: Olomouc - Hodolany" in line and "WARNING: WARNING" not in line
+    exact = text([_cite(), _add_event(match={"handle": "ph", "title": "Hodolany", "candidates": [], "suffix": False})])
+    assert "WARNING" not in exact
+
+
+def test_doubts_section_lists_doubts_with_page_links():
+    from genea.collect.preview import doubts_section
+    from genea.collect.reading import Doubt
+    links = {"d.md": [("a1", "https://i.test/photos/1"), ("a2", "https://i.test/photos/2")]}
+    out = "\n".join(doubts_section([("d.md", [Doubt(page=None, text="Strojový prepis."),
+                                              Doubt(page="a2", text="Nejasný dátum.")]),
+                                    ("e.md", [])], links))
+    assert out.startswith("## Reading doubts")
+    assert "### d.md" in out and "e.md" not in out
+    whole, page = out.split("- [a2]")
+    assert "Strojový prepis." in whole and "photos/1" in whole and "photos/2" in whole
+    assert "Nejasný dátum." in page and "photos/2" in page and "photos/1" not in page
+    assert doubts_section([("e.md", [])], {}) == []
+
+
 def test_preview_shows_new_place_once():
     match = {"handle": None, "title": None, "candidates": []}
     out = text([_cite(), _add_event(match=match), _add_event("p-3", match=match, tag="BAPM")])
