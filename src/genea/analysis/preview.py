@@ -28,7 +28,7 @@ SKIPPED = "(already on this record, nothing is written)"
 
 @dataclass
 class Item:
-    kind: Literal["event", "citation", "reuse", "note", "place", "change", "other"]
+    kind: Literal["event", "citation", "reuse", "note", "place", "change", "other", "context"]
     on: str  # what it hangs on: PERSON, FAMILY, EVENT BIRT, FAMILY EVENT MARR, PERSON (from note), CITATION, ...
     text: str
     proposal_id: str
@@ -279,7 +279,7 @@ def plan_preview(resolver: Resolver, proposals: list[Proposal], links: CitationL
 
 _COUNTED = (("event", "+", "events"), ("place", "+", "places"), ("citation", "+", "citations"), ("note", "+", "notes"),
             ("reuse", "=", "reused"))
-_MARK = {"change": "~", "other": "!", "reuse": "="}
+_MARK = {"change": "~", "other": "!", "reuse": "=", "context": "·"}
 
 
 def _items(group: Group) -> list[Item]:
@@ -303,7 +303,7 @@ def _rows(items: list[Item], indent: str) -> list[str]:
     out = []
     for item in items:
         pad = indent + ("  " if item.on == "CITATION" else "")  # the link note hangs under its citation
-        flags = "".join(f" WARNING: {flag}" for flag in item.flags)
+        flags = "".join(f" {flag}" if flag.startswith("ERROR") else f" WARNING: {flag}" for flag in item.flags)
         out.append(f"{pad}- {_MARK.get(item.kind, '+')} {item.kind} on {item.on}: {_text(item)} [{item.proposal_id}]"
                    f"{flags}")
     return out
