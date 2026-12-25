@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from genea.analysis.sourcenote import strip_footer
+
 
 @dataclass
 class Item:
@@ -14,6 +16,7 @@ class Item:
     text: str
     proposal_id: str
     flags: list[str] = field(default_factory=list)
+    existing: bool = False  # a "reuse" of a citation already in Gramps (not one this run creates)
 
 
 @dataclass
@@ -32,8 +35,6 @@ class Group:
     own: list[Item] = field(default_factory=list)  # items of the person or family itself
 
 
-_COUNTED = (("event", "+", "events"), ("place", "+", "places"), ("citation", "+", "citations"), ("note", "+", "notes"),
-            ("reuse", "=", "reused"))
 _MARK = {"change": "~", "other": "!", "reuse": "=", "context": "·"}
 
 
@@ -41,17 +42,32 @@ def _items(group: Group) -> list[Item]:
     return [i for b in group.events for i in b.items] + group.own
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
 def _counts(items: list[Item]) -> str:
-    parts = [f"{sign}{sum(i.kind == kind for i in items)} {word}" for kind, sign, word in _COUNTED]
-    return ", ".join(parts + [f"~{sum(i.kind == 'change' for i in items)} changes"])
+    """'+1 event, +0 places, +1 citation (on 4 events), +2 notes': a new citation is counted once, however many
+    events it is added to; reused existing citations and changes only when there are any."""
+    def n(kind: str) -> int:
+        return sum(i.kind == kind for i in items)
+
+    attached = n("citation") + n("reuse")
+    existing = sum(i.kind == "reuse" and i.existing for i in items)
+    parts = [f"+{_plural(n('event'), 'event')}", f"+{_plural(n('place'), 'place')}",
+             f"+{_plural(n('citation'), 'citation')} (on {_plural(attached, 'event')})"]
+    if existing:
+        parts.append(f"={_plural(existing, 'existing citation')} reused")
+    parts.append(f"+{_plural(n('note'), 'note')}")
+    if n("change"):
+        parts.append(f"~{_plural(n('change'), 'change')}")
+    return ", ".join(parts)
 
 
-def _text(item: Item) -> str:
-    """One line of an item's text: the links of a citation note joined, a long note shortened to its first line."""
-    if item.on == "CITATION":
-        return " / ".join(item.text.splitlines())
-    lines = item.text.splitlines() or [""]
-    return lines[0] + (" …" if any(line.strip() for line in lines[1:]) else "")
+def _lines(item: Item) -> list[str]:
+    """The item's text lines; a note loses its genea footer and blank lines."""
+    text = strip_footer(item.text) if item.kind == "note" else item.text
+    return [line for line in text.splitlines() if line.strip()] or [""]
 
 
 def _rows(items: list[Item], indent: str) -> list[str]:
@@ -59,9 +75,15 @@ def _rows(items: list[Item], indent: str) -> list[str]:
     for item in items:
         pad = indent + ("  " if item.on == "CITATION" else "")  # the link note hangs under its citation
         flags = "".join(f" {flag}" if flag.startswith("ERROR") else f" WARNING: {flag}" for flag in item.flags)
-        out.append(f"{pad}- {_MARK.get(item.kind, '+')} {item.kind} on {item.on}: {_text(item)} [{item.proposal_id}]"
-                   f"{flags}")
+        first, *rest = _lines(item)
+        word = "citation" if item.kind == "reuse" else item.kind
+        out.append(f"{pad}- {_MARK.get(item.kind, '+')} {word} on {item.on}: {first} [{item.proposal_id}]{flags}")
+        out += [f"{pad}    {line}" for line in rest]
     return out
+
+
+def _flags(items: list[Item]) -> str:
+    return "".join(f" {f}" if f.startswith("ERROR") else f" WARNING: {f}" for i in items for f in i.flags)
 
 
 def render_preview(name: str, groups: list[Group]) -> str:
@@ -78,8 +100,9 @@ def render_preview(name: str, groups: list[Group]) -> str:
                 out.append(f"- {block.label} (in Gramps)")
                 out += _rows(block.items, "  ")
             else:
-                out.append(f"- + {block.label}")
-                out += _rows([i for i in block.items if i.kind != "event"], "  ")
+                own = [i for i in block.items if i.kind in ("event", "place")]
+                out.append(f"- + {block.label}{_flags(own)}")
+                out += _rows([i for i in block.items if i.kind not in ("event", "place")], "  ")
         out += _rows(group.own, "")
         out.append("")
     return "\n".join(out)

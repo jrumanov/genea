@@ -42,7 +42,7 @@ def _place(client: GrampsClient, handle: str) -> str:
     if not handle:
         return ""
     try:
-        place, _ = client.get("places", handle)
+        place, _ = client.get("places", handle, profile=True)
     except GrampsError:
         return ""
     return (place.get("profile") or {}).get("name") or (place.get("name") or {}).get("value") or place.get("title", "")

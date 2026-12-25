@@ -146,6 +146,8 @@ class FakeGramps:
         size = int(params.get("pagesize", 0)) or len(items) or 1
         page = int(params.get("page", 1))
         items = items[(page - 1) * size:page * size]
+        if "profile" not in params:  # like Gramps Web: the profile only when asked for, even if in `keys`
+            items = [{k: v for k, v in o.items() if k != "profile"} for o in items]
         if "keys" in params:
             keys = params["keys"].split(",")
             items = [{k: o[k] for k in keys if k in o} for o in items]
@@ -156,7 +158,8 @@ class FakeGramps:
         if current is None:
             return self._json(404, {"error": {"message": "Object not found"}})
         if request.method == "GET":
-            return self._json(200, current, {"ETag": f'"{etag_of(current)}{self.etag_suffix}"'})
+            body = current if "profile" in request.url.params else {k: v for k, v in current.items() if k != "profile"}
+            return self._json(200, body, {"ETag": f'"{etag_of(current)}{self.etag_suffix}"'})
         if request.method == "PUT":
             if request.headers.get("if-match", "").strip('"') != etag_of(current):
                 return self._json(412, {"error": {"message": "Precondition failed"}})

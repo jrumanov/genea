@@ -69,3 +69,41 @@ def test_missing_document_source_is_value_error(tmp_path, fake):
 def test_show_date():
     assert _show_date(to_gramps_date("ABT 12 MAR 1881")) == "ABT 12 MAR 1881"
     assert _show_date(None) == "no date"
+
+
+def _places(fake, *names):
+    for n, name in enumerate(names, 10):
+        fake.add("places", {"handle": f"pp{n}", "gramps_id": f"P{n}", "title": name,
+                            "name": {"_class": "PlaceName", "value": name}, "profile": {"name": name}})
+
+
+def test_place_part_of_a_longer_name_matches(resolver, fake):
+    _places(fake, "Olomouc - Hodolany", "Košice - Staré Mesto")
+    m = resolver.match_place("Hodolany")
+    assert m.handle == "pp10" and m.title == "Olomouc - Hodolany" and not m.new
+    assert resolver.match_place("košice").handle == "pp11"  # "<name> - ..." too, case-insensitive
+    assert resolver.match_place("STARE MESTO").handle == "pp11"  # accents ignored
+    assert resolver.place_handle("Hodolany", creatable=True) == "pp10"
+
+
+def test_exact_place_name_wins_over_a_longer_one(resolver, fake):
+    _places(fake, "Brno - Židenice")
+    assert resolver.match_place("Brno").handle == "pl1"
+
+
+def test_several_longer_names_are_candidates_not_a_guess(resolver, fake):
+    _places(fake, "Olomouc - Hodolany", "Prostějov - Hodolany")
+    m = resolver.match_place("Hodolany")
+    assert m.handle is None and not m.new and len(m.candidates) == 2
+    with pytest.raises(ValueError, match="not unique"):
+        resolver.place_handle("Hodolany", creatable=True)
+
+
+def test_no_match_is_a_new_place(resolver, fake):
+    _places(fake, "Olomouc - Hodolanyx")
+    assert resolver.match_place("Hodolany").new
+
+
+def test_places_found_by_profile_name_on_a_real_server(resolver):
+    # Gramps Web sends the profile only when asked (profile=self), even if `keys` names it
+    assert resolver.match_place("Brno").handle == "pl1"

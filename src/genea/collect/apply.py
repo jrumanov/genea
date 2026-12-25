@@ -139,10 +139,11 @@ def _build(plan: _Plan, proposals: list[Proposal], resolver: Resolver, source: s
     places: dict[str, str | None] = {}
     for p in proposals:
         if p.operation == "add_event" and p.payload.get("place") and p.payload["place"] not in places:
-            try:
-                places[p.payload["place"]] = resolver.place_handle(p.payload["place"], creatable=True)
-            except ValueError as exc:
-                raise ToolError(f"{_NOTHING}: {p.id}: {exc}") from exc
+            m = resolver.match_place(p.payload["place"])
+            if m.candidates:
+                raise ToolError(f"{_NOTHING}: {p.id}: place {m.value!r} matches several places in Gramps "
+                                f"({', '.join(m.candidates)}); fix the place in Gramps or withdraw {p.id}.")
+            places[p.payload["place"]] = m.handle
     reused = dict.fromkeys(p.payload["citation"] for p in proposals if p.operation in ("cite_event", "add_event")
                            and p.payload["citation"] != "new" and not p.payload["citation"].startswith("new:"))
     for handle in reused:  # the only handles written without having been read in this apply

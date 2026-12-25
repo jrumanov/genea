@@ -329,3 +329,41 @@ def test_undo_run_without_transaction_refused(env):
     with pytest.raises(ToolError, match="not written"):
         _undo(env)
     assert env.fake.undone == []
+
+
+def _hodolany(env, *names):
+    for n, name in enumerate(names, 50):
+        env.fake.add("places", {"handle": f"ph{n}", "gramps_id": f"P00{n}", "title": name,
+                                "name": {"_class": "PlaceName", "value": name}, "profile": {"name": name}})
+    _merge_to_main(env)  # the places are in main too
+    analysis = store.load(env.kb, NAME)
+    for p in analysis.proposals:
+        if p.operation == "add_event":
+            p.payload["place"] = "Hodolany"
+    store.save(env.kb, analysis)
+
+
+def test_apply_uses_existing_place_with_longer_name(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    before = set(env.fake.objects["places"])
+    _apply(env)
+    o = env.fake.objects
+    assert set(o["places"]) == before  # no duplicate place
+    person = o["people"]["i1"]
+    assert o["events"][person["event_ref_list"][1]["ref"]]["place"] == "ph50"
+
+
+def test_apply_refuses_place_matching_several(env):
+    _hodolany(env, "Olomouc - Hodolany", "Prostějov - Hodolany")
+    with pytest.raises(ToolError, match="several places"):
+        _apply(env)
+    assert len(env.fake.history) == 0
+
+
+def test_new_event_type_and_role_are_plain_strings(env):
+    # what Gramps Web returns for this server and what the live-tested write path sent
+    _apply(env, dry_run=False)
+    tx = env.fake.history[-1]["changes"]
+    event = next(c["new"] for c in tx if c["obj_class"] == "Event" and c["trans_type"] == "add")
+    person = next(c["new"] for c in tx if c["obj_class"] == "Person")
+    assert event["type"] == "Residence" and person["event_ref_list"][-1]["role"] == "Primary"

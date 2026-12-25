@@ -16,7 +16,7 @@ import httpx
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal, ScopeSpec
 from genea.analysis.preview import render_preview
-from genea.collect.build import ExistingCitations, build_proposals
+from genea.collect.build import ExistingCitations, build_proposals, resolve_places
 from genea.collect.preview import collect_preview
 from genea.collect.reading import Job, Reading, validate_reading
 from genea.collect.scope import TreeScope, read_scope
@@ -24,6 +24,7 @@ from genea.collect.select import SelectedDoc, select_documents
 from genea.collect.stale import stale_readings
 from genea.gramps.client import GrampsClient, GrampsError, open_client
 from genea.gramps.credentials import CredentialsMissing
+from genea.gramps.resolve import Resolver
 from genea.kb import KnowledgeBase
 from genea.links import CitationLinks
 from genea.tools.base import ToolError
@@ -55,7 +56,21 @@ def parse_person(kb: KnowledgeBase, person: str, ged_file: str | None) -> tuple[
             raise ToolError("Give the tree with --tree; the KB config maps "
                             f"{len(trees)} trees ({', '.join(trees) or 'none'}).")
         ged_file = trees[0]
-    return ged_file, person
+    return _tree(kb, ged_file), person
+
+
+def _tree(kb: KnowledgeBase, ged_file: str) -> str:
+    """The configured tree: its KB-relative path, or a file name that only one configured tree has."""
+    trees = sorted(kb.settings.gramps_web_trees)
+    if ged_file in trees:
+        return ged_file
+    name = ged_file.replace("\\", "/").rsplit("/", 1)[-1]
+    hits = [t for t in trees if t.replace("\\", "/").rsplit("/", 1)[-1] == name]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise ToolError(f"--tree {ged_file} fits several configured trees ({', '.join(hits)}); give the KB-relative path.")
+    return ged_file
 
 
 def run_name(kb: KnowledgeBase, ged_file: str, gid: str) -> str:
@@ -201,13 +216,14 @@ def collect_step(kb: KnowledgeBase, person: str, ged_file: str | None,
                 (folder / "readings" / file_name).unlink()
             return _waiting(name, redo, [(f"The tree changed since {len(redo)} reading(s) were made; they were "
                                           "deleted and must be read again.")])
+        readings = [found[i] for i in sorted(found)]
         try:
             existing = ExistingCitations.from_tree(client)
             notes = _person_notes(client, now)
+            proposals = build_proposals(now, docs, readings, existing, notes, CitationLinks(kb.settings, kb.root))
+            resolve_places(proposals, Resolver(client, kb.settings.gramps_document_source))
         except GrampsError as exc:
             raise ToolError(f"Gramps Web cannot be read: {exc}") from exc
-    readings = [found[i] for i in sorted(found)]
-    proposals = build_proposals(now, docs, readings, existing, notes, CitationLinks(kb.settings, kb.root))
     stamp = store.now()
     prev = store.load(kb, name) if store.exists(kb, name) else None
     if prev is not None:

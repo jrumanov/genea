@@ -107,3 +107,16 @@ def test_apply_dispatches_collect(cli, env):  # noqa: F811
 def test_removed_commands_are_gone(cli, command):
     result = cli("analysis", command, "--help")
     assert result.exit_code != 0
+
+
+def test_tree_by_file_name(env):  # noqa: F811
+    from dataclasses import replace
+
+    from genea.collect.run import parse_person
+    from genea.kb import KnowledgeBase
+    from genea.tools.base import ToolError
+    assert parse_person(env.kb, "I1", "tree.ged") == (GED, "I1")
+    assert parse_person(env.kb, "I1", GED) == (GED, "I1")
+    kb = KnowledgeBase(env.kb.root, replace(env.kb.settings, gramps_web_trees={GED: "me", "other/tree.ged": "o"}))
+    with pytest.raises(ToolError, match="several configured trees"):
+        parse_person(kb, "I1", "tree.ged")

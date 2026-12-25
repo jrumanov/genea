@@ -14,6 +14,7 @@ from genea.collect.scope import ScopeEvent, TreeScope
 from genea.collect.select import SelectedDoc
 from genea.gramps.client import GrampsClient
 from genea.gramps.dates import to_gramps_date
+from genea.gramps.resolve import Resolver
 from genea.links import CitationLinks
 from genea.tools.models import SourceRef
 
@@ -168,3 +169,11 @@ def build_proposals(scope: TreeScope, docs: list[SelectedDoc], readings: list[Re
     for i, p in enumerate(out, 1):
         p.id = f"p-{i}"
     return out
+
+
+def resolve_places(proposals: list[Proposal], resolver: Resolver) -> None:
+    """Record on each new event how its place maps to the tree, so the preview shows what apply will do."""
+    for p in proposals:
+        if p.operation == "add_event" and p.payload.get("place"):
+            m = resolver.match_place(p.payload["place"])
+            p.payload["place_match"] = {"handle": m.handle, "title": m.title, "candidates": m.candidates}

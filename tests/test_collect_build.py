@@ -136,3 +136,20 @@ def test_oldest_citation_by_number(tmp_path):
     c = GrampsClient("https://gw.test", "me", "pw", tmp_path / "gw.json", f.transport)
     c.login()
     assert ExistingCitations.from_tree(c).find(PERLITE) == ("c9999", "C9999")
+
+
+def test_resolve_places_records_match(tmp_path):
+    from genea.collect.build import resolve_places
+    from genea.gramps.resolve import Resolver
+    f = FakeGramps()
+    f.add("places", {"handle": "ph", "gramps_id": "P1", "title": "Olomouc - Hodolany",
+                     "name": {"value": "Olomouc - Hodolany"}, "profile": {"name": "Olomouc - Hodolany"}})
+    c = GrampsClient("https://gw.test", "me", "pw", tmp_path / "gw.json", f.transport)
+    c.login()
+    ps = build(tmp_path, [reading(new_events=[NewEvent(owner="person", tag="BAPM", date="1881", place="Hodolany",
+                                                       note="Krst."),
+                                              NewEvent(owner="person", tag="RESI", date="1881", place="Brno",
+                                                       note="Býval.")])])
+    resolve_places(ps, Resolver(c))
+    assert ps[0].payload["place_match"] == {"handle": "ph", "title": "Olomouc - Hodolany", "candidates": []}
+    assert ps[1].payload["place_match"]["handle"] is None
