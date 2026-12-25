@@ -263,3 +263,19 @@ def test_mixed_token_families_raise(tmp_path):
     _folder(tmp_path, ["d.md", "d_1.jpg", "d_a.jpg"])
     with pytest.raises(PageImagesError):
         page_images(tmp_path, Path("d.md"))
+
+
+def test_heading_mode_falls_back_to_the_exact_stem_image(tmp_path):
+    _folder(tmp_path, ["d.md", "d.jpg"], "### Page 1\n")
+    got = page_images(tmp_path, Path("d.md"))
+    assert [(lab, p.name) for lab, p in got.images] == [("", "d.jpg")]
+
+
+def test_cite_reports_page_warnings_and_mixed_families(tmp_path):
+    _folder(tmp_path, ["d.md", "d-000.jpg", "d-001.jpg"], "### Page 000\n")
+    links = CitationLinks(settings(), tmp_path, lookup=lambda p: "x")
+    links.cite(SourceRef(file="d.md"))
+    assert any("d-001.jpg" in w for w in links.warnings())
+    _folder(tmp_path, ["e.md", "e_1.jpg", "e_a.jpg"])
+    links.cite(SourceRef(file="e.md"))
+    assert any("e.md" in w and "different" in w for w in links.warnings())

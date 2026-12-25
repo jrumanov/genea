@@ -79,6 +79,10 @@ def page_images(kb_root: Path, md_rel: Path) -> PageImages:
                 used.add(hit)
         warnings += [f"{md_rel.as_posix()}: image {f.name} has no Page heading"
                      for f in files if f not in used and pattern.match(f.name) and not own_md(f)]
+        if not found:
+            exact = next((f for f in files if f.stem == stem), None)
+            if exact:
+                return PageImages([("", folder / exact.name)], warnings)
         return PageImages([(lab, path) for lab, (_, path) in zip(label([t for t, _ in found]), found)], warnings)
 
     for f in files:
@@ -119,6 +123,7 @@ class CitationLinks:
         self._assets: dict[str, str | None] = {}
         self._unreachable: list[str] = []  # images whose lookup failed
         self._missing: list[str] = []  # images Immich does not know (yet)
+        self._page_warnings: list[str] = []  # page images that are missing, unnamed or ambiguous
 
     def cite(self, ref: SourceRef) -> Cite:
         plain = citation_page(ref)
@@ -127,7 +132,13 @@ class CitationLinks:
         stem = Path(ref.file).with_suffix("")
         lines: list[str] = []
         if self.s.immich_url_remote:
-            for label, image in page_images(self.kb, stem.with_suffix(".md")).images:
+            try:
+                pages = page_images(self.kb, stem.with_suffix(".md"))
+            except PageImagesError as exc:
+                pages = PageImages()
+                self._page_warnings.append(str(exc))
+            self._page_warnings.extend(w for w in pages.warnings if w not in self._page_warnings)
+            for label, image in pages.images:
                 if asset := self._asset(image):
                     lines.append(f"immich{label}: {self.s.immich_url_remote.rstrip('/')}/photos/{asset}")
         md = stem.with_suffix(".md")
@@ -175,7 +186,7 @@ class CitationLinks:
 
     def warnings(self) -> list[str]:
         """What was left out of the citations, so that it is not lost silently."""
-        out = []
+        out = list(self._page_warnings)
         if self._unreachable:
             out.append("Immich could not be reached, so these images have no Immich link: "
                        + ", ".join(self._unreachable))
