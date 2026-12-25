@@ -286,3 +286,56 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
     if pr:
         message += f" Snapshot PR: {pr}. Merge it, `git pull`, then run `genea index`."
     return ApplyResult(written=[p.id for p in proposals], stale={}, failed={}, pr=pr, message=message + note)
+
+
+def undo_collect(ctx, name: str, transport: httpx.BaseTransport | None = None,
+                 run: Runner = default_runner) -> ApplyResult:
+    analysis = store.load(ctx.kb, name)
+    if analysis.kind != "collect":
+        raise ToolError(f"{name} is not a collect run.")
+    tid = analysis.transaction
+    if tid is None:
+        raise ToolError(f"{name} is not written to Gramps Web, so there is nothing to undo.")
+    written = [p for p in analysis.proposals if p.status == "written" and p.written is not None]
+    own = {(CLASSES[o.kind], o.handle) for p in written for o in p.written.objects}
+    repo, ged_rel = _repo(ctx, analysis.ged_file, run)
+    with _client(ctx, analysis.ged_file, transport) as client:
+        try:
+            current = _exports(ctx, client)
+        except GrampsError as exc:
+            raise ToolError(f"Nothing was undone: the export failed: {exc}") from exc
+        if not matches_main(repo, ged_rel, current):
+            raise ToolError("Nothing was undone: Gramps Web has changes that are not in main. "
+                            f"If a genea or snapshot PR for this tree is open, merge it and `git pull`; otherwise run "
+                            f"`genea snapshot {analysis.ged_file}`, merge that PR, `git pull`; then try again.")
+        try:
+            tx = client.transaction(tid)
+        except GrampsError as exc:
+            raise ToolError(f"Nothing was undone: transaction {tid} could not be read: {exc}") from exc
+        if any((c["obj_class"], c["obj_handle"]) not in own for c in tx.get("changes", [])):
+            raise ToolError(f"Transaction {tid} ({tx.get('description', '')}) is not genea's own: it changes "
+                            f"records {name} did not write. Nothing was undone; fix it in Gramps by hand.")
+        try:
+            client.undo(tid)
+        except GrampsError as exc:
+            raise ToolError(f"Gramps refused to undo transaction {tid} ({exc}); nothing was undone. "
+                            "Fix it in Gramps by hand.") from exc
+        for p in written:
+            p.status, p.written = "active", None
+        analysis.transaction = None
+        analysis.updated = store.now()
+        store.save(ctx.kb, analysis)
+        pr, note = None, ""
+        try:
+            after = _exports(ctx, client)
+            ged_path = Path(repo) / ged_rel
+            on_main = ged_path.read_bytes() if ged_path.exists() else b""
+            pr = open_pr(repo, ged_rel, name, Exports(ged=keep_main_head(on_main, after.ged), xml=after.xml),
+                         f"Undid the collect run {name} (transaction {tid}); {len(written)} proposal(s) are active again.",
+                         _title(ged_rel, f"genea: undo {name}"), run)
+        except (GrampsError, SnapshotError) as exc:
+            note = (f" The snapshot PR failed: {exc}. Run `genea snapshot {analysis.ged_file}` for the PR.")
+    message = f"Undid transaction {tid} of {name} in Gramps Web; {len(written)} proposal(s) are active again."
+    if pr:
+        message += f" Snapshot PR: {pr}."
+    return ApplyResult(written=[], stale={}, failed={}, pr=pr, message=message + note)

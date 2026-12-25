@@ -9,7 +9,7 @@ from fixtures.fake_gramps import FakeGramps
 
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal, ScopeSpec
-from genea.collect.apply import apply_collect
+from genea.collect.apply import apply_collect, undo_collect
 from genea.collect.scope import ScopeEvent, TreeScope
 from genea.gramps import snapshot
 from genea.kb import KnowledgeBase, init_kb
@@ -266,3 +266,48 @@ def test_old_scope_without_changes_refused(env):
     with pytest.raises(ToolError, match="scope.json is from an older run; run `genea analysis collect I1` again"):
         _apply(env)
     assert _posts(env.fake) == []
+
+
+def _merge_to_main(env):
+    (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    git(env.repo, "commit", "-am", "merge run")
+    git(env.repo, "push", "origin", "main")
+
+
+def _undo(env):
+    return undo_collect(env.ctx, NAME, env.fake.transport, env.run)
+
+
+def test_undo_run_reverts_everything(env):
+    before = copy.deepcopy(env.fake.objects)
+    _apply(env)
+    _merge_to_main(env)
+    tid = store.load(env.kb, NAME).transaction
+    prs = len(env.prs)
+    result = _undo(env)
+    assert env.fake.undone == [tid]
+    assert env.fake.objects == before
+    analysis = store.load(env.kb, NAME)
+    assert analysis.transaction is None
+    assert [p.status for p in analysis.proposals] == ["active"] * 5 + ["withdrawn"]
+    assert all(p.written is None for p in analysis.proposals)
+    assert len(env.prs) == prs + 1 and result.pr == PR_URL
+
+
+def test_undo_run_refuses_foreign_transaction(env):
+    _apply(env)
+    _merge_to_main(env)
+    tid = store.load(env.kb, NAME).transaction
+    env.fake.history[tid - 1]["changes"].append(
+        {"id": 99, "obj_class": "Person", "obj_handle": "stranger", "trans_type": "update",
+         "transaction_id": tid, "kind": None, "old": None, "new": None})
+    with pytest.raises(ToolError, match=rf"Transaction {tid} .*is not genea's own.*Nothing was undone"):
+        _undo(env)
+    assert env.fake.undone == []
+    assert store.load(env.kb, NAME).transaction == tid
+
+
+def test_undo_run_without_transaction_refused(env):
+    with pytest.raises(ToolError, match="not written"):
+        _undo(env)
+    assert env.fake.undone == []
