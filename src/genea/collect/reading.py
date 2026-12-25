@@ -8,6 +8,7 @@ from pydantic import BaseModel, ValidationError
 
 from genea.collect.scope import TreeScope
 from genea.gramps.dates import to_gramps_date
+from genea.gramps.resolve import TAG_TO_GRAMPS
 
 
 class Job(BaseModel):
@@ -66,10 +67,18 @@ def validate_reading(raw: str, job: Job) -> tuple[Reading | None, list[str]]:
     for c in reading.conflicts:
         if c.key not in keys:
             errors.append(f"conflicts: unknown key {c.key}")
+    for c in reading.conflicts:
+        if c.field == "date":
+            try:
+                to_gramps_date(c.document_value)
+            except ValueError as e:
+                errors.append(f"conflicts: bad GEDCOM date {c.document_value!r}: {e}")
     owners = {"person", *(f"family:{f}" for f in job.scope.families)}
     for n in reading.new_events:
         if n.owner not in owners:
             errors.append(f"new_events: owner {n.owner} is not in scope")
+        if n.tag not in TAG_TO_GRAMPS:
+            errors.append(f"new_events: unknown tag {n.tag!r}")
         if n.date:
             try:
                 to_gramps_date(n.date)

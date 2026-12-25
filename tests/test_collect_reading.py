@@ -43,3 +43,16 @@ def test_validate_rejects_bad_gedcom_date():
 def test_validate_bad_json_does_not_raise():
     r, errors = validate_reading("{nope", job())
     assert r is None and errors
+
+
+def test_validate_rejects_unknown_tag():
+    r, errors = validate_reading(raw(new_events=[ev(tag="XYZZY")]), job())
+    assert r is None and errors
+
+
+def test_validate_rejects_bad_conflict_date():
+    c = {"key": "person:eb", "field": "date", "document_value": "spring"}
+    r, errors = validate_reading(raw(conflicts=[c]), job())
+    assert r is None and errors
+    c = {"key": "person:eb", "field": "place", "document_value": "Brno"}
+    assert validate_reading(raw(conflicts=[c]), job())[1] == []

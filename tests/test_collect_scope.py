@@ -32,3 +32,20 @@ def test_scope_has_spouse_family_events_only(client):
     assert [e.key for e in scope.events] == ["person:eb", "family:F0001:em"]
     assert scope.events[0].place == "Brno" and scope.events[0].citations == ["c1"]
     assert scope.person["gramps_id"] == "I1"
+
+
+def test_dict_type_and_date_qualifiers():
+    from genea.collect.scope import date_text
+    assert date_text({**to_gramps_date("EST 1881"), "calendar": 0}) == "EST 1881"
+    assert date_text(to_gramps_date("CAL 1881")) == "CAL 1881"
+    assert date_text(to_gramps_date("ABT 1 JAN 1881")) == "ABT 1 JAN 1881"
+    assert date_text(to_gramps_date("@#DJULIAN@ 1 JAN 1700")) == "@#DJULIAN@ 1 JAN 1700"
+    assert date_text(None) == ""
+
+
+def test_scope_reads_dict_event_type(client):
+    from fixtures.fake_gramps import FakeGramps  # noqa: F401
+    c = client
+    ev, _ = c.get("events", "eb")
+    c.update("events", "eb", {**ev, "type": {"_class": "EventType", "string": "Birth"}}, c.get("events", "eb")[1])
+    assert read_scope(c, "I1").events[0].type == "Birth"
