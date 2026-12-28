@@ -30,6 +30,11 @@ each spouse's run); children get their own runs only if the user asks.
      "Read the jobs, then run collect again." Note the run name it prints first (`<tree>-collect-<id>`).
    - Exit code 3: it lists the job files (`NNN.json`) that have no valid reading. Read them (step 2).
    - Exit code 0 with `# Genea preview:`: go to step 3.
+   - Collect reads the tree from the tree repo's `.gramps` copy (it pulls first; `could not pull (...)` is only a
+     warning), so the first run and the readings work offline. Only the step that builds the preview needs the Pi.
+     If it prints `Connect to the Pi (... unreachable), then run collect again.`, stop and ask the user to connect;
+     the readings are kept, so after they confirm, run collect again. If it says Gramps Web has changes that are not
+     in main, follow that message (snapshot PR, merge, `git pull`), then run collect again.
 2. For each listed job file, dispatch a reader subagent, **at most 4 in parallel**; start the next as one
    finishes. Give each reader the absolute path of its job file
    (`<kb>\.genea\analyses\<name>\jobs\NNN.json`) and the reading schema below, and ask it to return only the JSON.
