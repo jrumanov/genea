@@ -23,9 +23,9 @@ _AGENT_RULE_4 = """\
 """
 
 _MCP_RULE_4 = """4. You cannot change the family tree, documents or photos. The only files you can write are analyses in
-   .genea/analyses/: analyze finds conflicts and gaps, propose records a correction for the user to review
-   (every proposal needs citations copied from tool results and a rationale), and build_iteration writes a
-   copy of the tree with the proposals applied. To suggest anything else, describe it with its citations.
+   .genea/analyses/: analyze finds conflicts and gaps, and withdraw drops a proposal of an analysis. Changes reach
+   the tree only through `genea analysis collect`, which the user runs. To suggest anything else, describe it
+   with its citations.
    Never claim that the family tree itself was changed.
 """
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Any, Literal
+from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
@@ -179,25 +179,6 @@ def build_server(source: ToolContext | IndexGate) -> MCPServer:
         return run(analysis.read_analysis, name, severity, page)
 
     @server.tool(structured_output=False)
-    async def propose(name: str,
-                      operation: Literal["add_event", "update_event", "add_note", "add_source_citation",
-                                         "link_child", "add_person"],
-                      payload: dict[str, Any], sources: list[str], rationale: str,
-                      finding_id: str | None = None, conflict_line: int | None = None) -> str:
-        """Record a proposed correction in an analysis, for the user to review; the tree is not changed.
-        payload: add_event {person_id or family_id (exactly one), type, date?, place?, note?, description?}
-        (family events: MARR, DIV, ENGA, MARB, MARS; note is text that gets a Genea citation for the document and the genea footer);
-        update_event {person_id, line, date?, place?} (line from get_person);
-        add_note {person_id or family_id, text, kind?} (kind 'todo' only when unsure or ambiguous, else 'note'; written text is Slovak and
-        genea adds a Genea citation for the document, so write no 'Source:' line); add_source_citation {person_id or family_id (exactly one), source, page?,
-        event_type?, date?} (source 'Genea' with no page cites the proposal's documents, with their links; date picks one of several events of event_type) (MARR, DIV and other family events are cited with family_id and event_type); link_child {family_id, child_id} (child_id may be 'proposal:<id>' of an add_person
-        proposal); add_person {given, surname, sex?, birth_date?, birth_place?}. sources are citations copied
-        from tool results, like '[docs/matrika.pdf p.3]'. conflict_line (add_event, add_note): the line of the tree's
-        existing event this disagrees with (get_person lists it); the user then decides keep, replace or both."""
-        return run(analysis.propose, name, operation, payload, sources, rationale, finding_id, "claude",
-                   conflict_line)
-
-    @server.tool(structured_output=False)
     async def withdraw(name: str, proposal_id: str) -> str:
         """Withdraw one of the proposals of an analysis."""
         return run(analysis.withdraw, name, proposal_id)
@@ -206,12 +187,6 @@ def build_server(source: ToolContext | IndexGate) -> MCPServer:
     async def add_analysis_note(name: str, text: str) -> str:
         """Add a research note to an analysis report (kept apart from the evidence)."""
         return run(analysis.add_note, name, text)
-
-    @server.tool(structured_output=False)
-    async def build_iteration(name: str) -> str:
-        """Write the next iteration of the tree under .genea/analyses/<name>/: a copy with every active proposal
-        applied and marked by a GENEA note, plus a diff and a report. The real tree is not changed."""
-        return run(analysis.build_iteration, name)
 
     @server.tool(structured_output=False)
     async def dna_summary(person: str) -> str:

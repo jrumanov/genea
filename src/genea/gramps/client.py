@@ -18,6 +18,7 @@ MIN_API_VERSION = (3, 22, 0)
 PAGE_SIZE = 500
 ENCODING_SUFFIXES = (":gzip", ":br", ":zstd", ":deflate")  # a compressing server adds one to the ETag of a GET
 TIMEOUT = 30.0
+ID_PREFIXES = {"events": "E", "citations": "C", "notes": "N", "places": "P"}
 PROBE_TIMEOUT = 3.0  # seconds to wait for a URL to answer before the next one is tried
 log = logging.getLogger(__name__)
 
@@ -177,12 +178,13 @@ class GrampsClient:
         return {"tree": self._claims.get("tree", ""), "version": self._version,
                 "permissions": list(self._claims.get("permissions", []))}
 
-    def get(self, kind: str, handle: str) -> tuple[dict, str]:
-        resp = self._call("GET", f"/api/{kind}/{handle}")
+    def get(self, kind: str, handle: str, profile: bool = False) -> tuple[dict, str]:
+        """The object and its ETag; Gramps Web adds the `profile` (display names, dates) only when asked."""
+        resp = self._call("GET", f"/api/{kind}/{handle}", params={"profile": "self"} if profile else None)
         return self._json(resp, "GET", f"/api/{kind}/{handle}"), _plain_etag(resp.headers.get("ETag", ""))
 
     def find_by_gramps_id(self, kind: str, gramps_id: str) -> dict | None:
-        rows = self._call_json("GET", f"/api/{kind}/", params={"gramps_id": gramps_id})
+        rows = self._call_json("GET", f"/api/{kind}/", params={"gramps_id": gramps_id, "profile": "self"})
         return rows[0] if rows else None
 
     def list_all(self, kind: str, keys: str) -> list[dict]:
@@ -190,7 +192,8 @@ class GrampsClient:
         page = 1
         while True:
             rows = self._call_json("GET", f"/api/{kind}/",
-                                   params={"keys": keys, "page": page, "pagesize": PAGE_SIZE})
+                                   params={"keys": keys, "page": page, "pagesize": PAGE_SIZE,
+                                           **({"profile": "self"} if "profile" in keys.split(",") else {})})
             out.extend(rows)
             if len(rows) < PAGE_SIZE:
                 return out
@@ -208,6 +211,20 @@ class GrampsClient:
 
     def delete(self, kind: str, handle: str) -> None:
         self._call("DELETE", f"/api/{kind}/{handle}")
+
+    def post_transaction(self, changes: list[dict]) -> list[dict]:
+        """Write every change in one request, so Gramps Web stores them as one transaction."""
+        return self._call_json("POST", "/api/transactions/", json=changes)
+
+    def next_gramps_ids(self, kind: str, count: int) -> list[str]:
+        """The next `count` free Gramps ids of events, citations, notes or places, after the highest one."""
+        prefix = ID_PREFIXES[kind]
+        top = 0
+        for row in self.list_all(kind, "gramps_id"):
+            gid = row.get("gramps_id") or ""
+            if gid.startswith(prefix) and gid[len(prefix):].isdigit():
+                top = max(top, int(gid[len(prefix):]))
+        return [f"{prefix}{n:04d}" for n in range(top + 1, top + 1 + count)]
 
     def latest_transaction(self, obj_class: str, handle: str) -> int:
         rows = self._call_json("GET", f"/api/transactions/history/objects/{obj_class}/{handle}",

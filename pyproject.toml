@@ -5,6 +5,7 @@ description = "Genealogy knowledge-base agent"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "gramps>=6.0.8,<6.1",
     "httpx>=0.28",
     "pydantic>=2.11",
     "pillow>=12.0",

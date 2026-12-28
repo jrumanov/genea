@@ -11,9 +11,62 @@ import uuid
 
 import httpx
 
+from genea.gramps import gramps_compat
+
+_lib = gramps_compat.load()
+from gramps.gen.lib.json_utils import data_to_object, object_to_dict  # noqa: E402
+from gramps.gen.merge.diff import diff_items  # noqa: E402
+
+from genea.gramps.raw import to_raw  # noqa: E402
+
 KINDS = {"people": "Person", "families": "Family", "events": "Event", "notes": "Note",
          "citations": "Citation", "places": "Place", "sources": "Source"}
 CLASS_TO_KIND = {v: k for k, v in KINDS.items()}
+
+
+def _complete(data: dict) -> dict:
+    """gramps-webapi 3.26.0 api/util.py complete_gramps_object_dict: no fix_object_dict, so strings stay strings."""
+    for key, value in data.items():
+        if isinstance(value, list):
+            data[key] = [_complete(v) if isinstance(v, dict) else v for v in value]
+        elif isinstance(value, dict):
+            data[key] = _complete(value)
+    cls = data.get("_class")
+    if cls is None:
+        return data
+    for key, value in object_to_dict(_lib.__dict__[cls]()).items():
+        data.setdefault(key, value)
+    return data
+
+
+def _raw_object(new: dict):
+    """What apply_transactions does with `new` (gramps_object_from_dict); raises on the simplified form."""
+    obj = data_to_object(_complete(copy.deepcopy(new)))
+    _check_types(obj)
+    return obj
+
+
+def _check_types(obj) -> None:
+    """A plain string where Gramps keeps a GrampsType breaks the commit on the real server (a 500)."""
+    for key, value in getattr(obj, "__dict__", {}).items():
+        if key.lstrip("_").split("__")[-1] in ("type", "role", "frel", "mrel", "place_type", "media_type",
+                                               "origintype") and isinstance(value, str):
+            raise TypeError(f"{type(obj).__name__}.{key} is the string {value!r}, not a Gramps type")
+        for item in value if isinstance(value, list) else [value]:
+            if hasattr(item, "__dict__") and not isinstance(item, (str, int, float)):
+                _check_types(item)
+
+
+def _simplify(data):
+    """The simplified form the object endpoints return: Gramps types as their XML strings."""
+    if isinstance(data, list):
+        return [_simplify(v) for v in data]
+    if not isinstance(data, dict):
+        return data
+    if isinstance(_lib.__dict__.get(data.get("_class") or ""), type) and issubclass(
+            _lib.__dict__[data["_class"]], _lib.GrampsType):
+        return data_to_object(data).xml_str()
+    return {k: _simplify(v) for k, v in data.items()}
 
 
 def _b64(data: dict) -> str:
@@ -39,6 +92,7 @@ class FakeGramps:
         self.exports: dict[str, bytes] = {}
         self.fail_on: dict[tuple[str, str], int] = {}  # (method, path prefix) -> status, returned once
         self.requests: list[tuple[str, str]] = []
+        self.posted: list[list[dict]] = []  # raw payloads of POST /api/transactions/, as sent
         self._tokens = 0
         self.transport = httpx.MockTransport(self._handle)
 
@@ -103,6 +157,8 @@ class FakeGramps:
             if data is None:
                 return self._json(404, {"error": {"message": "no such exporter"}})
             return httpx.Response(200, content=data)
+        if path == "/api/transactions/" and method == "POST":
+            return self._transaction(json.loads(request.content))
         if m := re.fullmatch(r"/api/transactions/history/objects/(\w+)/(\w+)", path):
             rows = [c for t in self.history for c in t["changes"]
                     if c["obj_class"] == m.group(1) and c["obj_handle"] == m.group(2)]
@@ -144,6 +200,8 @@ class FakeGramps:
         size = int(params.get("pagesize", 0)) or len(items) or 1
         page = int(params.get("page", 1))
         items = items[(page - 1) * size:page * size]
+        if "profile" not in params:  # like Gramps Web: the profile only when asked for, even if in `keys`
+            items = [{k: v for k, v in o.items() if k != "profile"} for o in items]
         if "keys" in params:
             keys = params["keys"].split(",")
             items = [{k: o[k] for k in keys if k in o} for o in items]
@@ -154,7 +212,8 @@ class FakeGramps:
         if current is None:
             return self._json(404, {"error": {"message": "Object not found"}})
         if request.method == "GET":
-            return self._json(200, current, {"ETag": f'"{etag_of(current)}{self.etag_suffix}"'})
+            body = current if "profile" in request.url.params else {k: v for k, v in current.items() if k != "profile"}
+            return self._json(200, body, {"ETag": f'"{etag_of(current)}{self.etag_suffix}"'})
         if request.method == "PUT":
             if request.headers.get("if-match", "").strip('"') != etag_of(current):
                 return self._json(412, {"error": {"message": "Precondition failed"}})
@@ -167,6 +226,34 @@ class FakeGramps:
             tid = self._record(kind, handle, current, None)
             return self._json(200, [{"type": "delete", "handle": handle, "_class": KINDS[kind], "trans_id": tid}])
         return self._json(405, {"error": {"message": "method not allowed"}})
+
+    def _transaction(self, changes: list[dict]) -> httpx.Response:
+        """One POST /api/transactions/ like gramps-webapi 3.26.0 without `force`: `old` must equal the stored
+        object in raw form (diff_items), `new` must be raw Gramps JSON; otherwise nothing is written."""
+        self.posted.append(copy.deepcopy(changes))
+        tid = len(self.history) + 1
+        rows = []
+        for n, c in enumerate(changes, 1):
+            kind, handle = CLASS_TO_KIND[c["_class"]], c["handle"]
+            old = self.objects[kind].get(handle)
+            if c["type"] == "update" and old is None:
+                return self._json(404, {"error": {"message": f"{c['_class']} {handle} not found"}})
+            try:
+                if bool(c["old"]) if old is None else diff_items(c["_class"], c["old"] or {}, to_raw(old, c["_class"])):
+                    return self._json(400, {"error": {"message": "Object has changed"}})
+            except (KeyError, TypeError):
+                return self._json(400, {"error": {"message": "Error while processing transaction"}})
+            try:
+                _raw_object(c["new"])
+            except Exception as exc:  # noqa: BLE001 - the real server answers any failure here with a 500
+                return self._json(500, {"error": {"message": f"Internal server error ({exc})"}})
+            rows.append({"id": n, "obj_class": c["_class"], "obj_handle": handle, "trans_type": c["type"],
+                         "transaction_id": tid, "kind": kind, "old": copy.deepcopy(old),
+                         "new": _simplify(c["new"])})
+        for row in rows:
+            self.objects[row["kind"]][row["obj_handle"]] = copy.deepcopy(row["new"])
+        self.history.append({"id": tid, "description": "Genea transaction", "changes": rows})
+        return self._json(200, [{"type": c["type"], "handle": c["handle"], "_class": c["_class"]} for c in changes])
 
     def _undo(self, tid: int) -> httpx.Response:
         t = next((x for x in self.history if x["id"] == tid), None)

@@ -6,6 +6,7 @@ from fixtures.analysis_tree import event_line
 
 from genea.analysis import api as analysis_api
 from genea.analysis import store
+from genea.analysis.models import Proposal
 from genea.tools import mentions, people, search
 from genea.tools.models import SourceRef
 from genea.viewer import links
@@ -150,9 +151,12 @@ def test_stored_proposal_has_no_link(actx, analysis_kb, no_base_url):
     links.set_base_url(BASE)
     name = json.loads(analysis_api.analyze(actx, "person", "tree.ged#@I3@").model_dump_json())["name"]
     line = event_line(actx, "@I3@", "BIRT")
-    analysis_api.propose(actx, name, "update_event",
-                         {"person_id": "tree.ged#@I3@", "line": line, "date": "2 JAN 1878"},
-                         ["[docs/zapis.txt p.1]", f"[tree.ged:L{line}]"], "the register", None, "claude")
+    analysis = store.load(analysis_kb, name)
+    analysis.proposals.append(Proposal(id="p-1", author="claude", operation="add_note", payload={"text": "x"},
+                                       sources=[SourceRef(file="docs/zapis.txt", page=1),
+                                                SourceRef(file="tree.ged", line=line)],
+                                       rationale="the register", created="now"))
+    store.save(analysis_kb, analysis)
     raw = (analysis_kb.analyses_dir / name / "analysis.json").read_text(encoding="utf-8")
     assert '"link"' not in raw and BASE not in raw
     shown = analysis_api.read_analysis(actx, name, None, 1).model_dump_json(exclude_none=True)
