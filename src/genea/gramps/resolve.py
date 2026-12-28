@@ -6,7 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
-from genea.gramps.client import GrampsClient
+from genea.gramps.local import TreeReader
 from genea.ingest.gedcom.dates import MONTHS
 
 # GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is written as
@@ -78,7 +78,7 @@ class PlaceMatch:
 
 
 class Resolver:
-    def __init__(self, client: GrampsClient, document_source: str = "Genea"):
+    def __init__(self, client: TreeReader, document_source: str = "Genea"):
         self.client = client
         self.document_source = document_source
         self._places: list[dict] | None = None

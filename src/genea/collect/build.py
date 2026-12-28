@@ -12,7 +12,7 @@ from genea.analysis.sourcenote import NOTE_FOOTER, note_text, strip_footer
 from genea.collect.reading import Reading
 from genea.collect.scope import ScopeEvent, TreeScope
 from genea.collect.select import SelectedDoc
-from genea.gramps.client import GrampsClient
+from genea.gramps.local import TreeReader
 from genea.gramps.dates import to_gramps_date
 from genea.gramps.resolve import Resolver
 from genea.links import CitationLinks
@@ -46,7 +46,7 @@ class ExistingCitations:
         self.by_url = by_url
 
     @classmethod
-    def from_tree(cls, client: GrampsClient) -> ExistingCitations:
+    def from_tree(cls, client: TreeReader) -> ExistingCitations:
         notes = {n["handle"]: (n.get("text") or {}).get("string", "")
                  for n in client.list_all("notes", "handle,text")}
         by_url: dict[str, tuple[str, str]] = {}
