@@ -95,7 +95,7 @@ def collect(ctx: typer.Context,
 
     kb = common.open_kb(ctx)
     try:
-        result = run.collect_step(kb, person, tree, grampscmds.TRANSPORT)
+        result = run.collect_step(kb, person, tree, grampscmds.TRANSPORT, grampscmds.RUNNER)
     except ToolError as exc:
         _fail(exc)
     for line in result.lines:

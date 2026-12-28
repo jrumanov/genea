@@ -1,7 +1,8 @@
 import json
+import subprocess
 
 import pytest
-from test_collect_apply import GED, NAME, PR_URL, _merge_to_main, env  # noqa: F401
+from test_collect_apply import GED, NAME, PR_URL, _merge_to_main, env, git  # noqa: F401
 from typer.testing import CliRunner
 
 from genea.analysis import store
@@ -148,3 +149,77 @@ def test_tree_by_file_name(env):  # noqa: F811
     kb = KnowledgeBase(env.kb.root, replace(env.kb.settings, gramps_web_trees={GED: "me", "other/tree.ged": "o"}))
     with pytest.raises(ToolError, match="several configured trees"):
         parse_person(kb, "I1", "tree.ged")
+
+
+def _no_requests(request):
+    pytest.fail(f"collect contacted Gramps Web: {request.method} {request.url}")
+
+
+def _down(request):
+    import httpx
+    raise httpx.ConnectError("no route", request=request)
+
+
+def _transport(handler):
+    import httpx
+    return httpx.MockTransport(handler)
+
+
+def test_first_run_and_waiting_need_no_gramps_web(cli, monkeypatch):
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", _transport(_no_requests))
+    first = cli("analysis", "collect", "I1")
+    assert first.exit_code == 0, first.output
+    assert "Tree read from tree.gramps (local copy)" in first.output
+    waiting = cli("analysis", "collect", "I1")
+    assert waiting.exit_code == 3, waiting.output
+    assert "Tree read from tree.gramps (local copy)" in waiting.output
+
+
+def test_build_stops_when_gramps_web_down(cli, env, tmp_path, monkeypatch):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    assert _store(cli, tmp_path, _reading()).exit_code == 0
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", _transport(_down))
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 1
+    assert "Connect to the Pi (Gramps Web unreachable), then run collect again." in result.output
+    assert (store.analysis_dir(env.kb, RUN) / "readings" / "001.json").is_file()
+    assert store.load(env.kb, RUN).updated == "2026-12-25T10:00:00"  # the fixture's run, not rebuilt
+
+
+def test_build_after_reconnect_prints_preview(cli, env, tmp_path, monkeypatch):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    assert _store(cli, tmp_path, _reading()).exit_code == 0
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", _transport(_down))
+    assert cli("analysis", "collect", "I1").exit_code == 1
+    monkeypatch.setattr("genea.cli.grampscmds.TRANSPORT", env.fake.transport)
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 0, result.output
+    assert f"# Genea preview: {RUN}" in result.output
+    assert "Tree read from tree.gramps (local copy)" in result.output
+
+
+def test_pull_warning_does_not_stop(cli, env, tmp_path):  # noqa: F811
+    git(env.repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 0, result.output
+    assert "could not pull (" in result.output
+
+
+def test_pull_brings_tree_change_marks_stale(cli, env, tmp_path):  # noqa: F811
+    cli("analysis", "collect", "I1")
+    assert _store(cli, tmp_path, _reading()).exit_code == 0
+    other = tmp_path / "other"
+    origin = git(env.repo, "remote", "get-url", "origin").strip()
+    subprocess.run(["git", "clone", origin, str(other)], check=True, capture_output=True)
+    git(other, "config", "user.name", "Test")
+    git(other, "config", "user.email", "t@example.com")
+    env.fake.objects["events"]["eb"]["change"] = 99  # an edit in Gramps Web, merged as a snapshot PR
+    (other / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
+    (other / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    git(other, "commit", "-am", "snapshot")
+    git(other, "push", "origin", "main")
+    env.fake.objects["events"]["eb"]["change"] = 3  # only the pulled copy has the edit: collect must read it
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 3, result.output
+    assert "The tree changed since 1 reading(s)" in result.output
+    assert not (store.analysis_dir(env.kb, RUN) / "readings" / "001.json").exists()

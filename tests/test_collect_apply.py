@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fixtures.fake_gramps import FakeGramps
+from fixtures.gramps_xml import to_gramps_xml
 
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal, ScopeSpec
@@ -36,6 +37,8 @@ class _Exports(dict):
         self.fake = fake
 
     def get(self, key, default=None):
+        if key == "gramps":
+            return to_gramps_xml(self.fake.objects)
         if key != "ged":
             return b"<database/>"
         lines = ["0 HEAD", "1 SOUR GENEA_TEST"]
@@ -111,7 +114,7 @@ def env(tmp_path, monkeypatch):
     git(work, "config", "core.autocrlf", "false")
     fake = _fake()
     (work / "tree.ged").write_bytes(fake.exports.get("ged"))
-    (work / "tree.gramps").write_bytes(b"<database/>")
+    (work / "tree.gramps").write_bytes(fake.exports.get("gramps"))
     git(work, "add", "-A")
     git(work, "commit", "-m", "init")
     git(work, "remote", "add", "origin", str(origin))
@@ -202,6 +205,7 @@ def test_reused_citation_only_added_to_event_list(env):
 def test_apply_refuses_when_reused_citation_deleted(env):
     del env.fake.objects["citations"]["cold"]
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the deletion
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "delete citation")
     git(env.repo, "push", "origin", "main")
     with pytest.raises(ToolError, match="Gramps changed since the preview: citation cold.*genea analysis collect I1"):
@@ -212,6 +216,7 @@ def test_apply_refuses_when_reused_citation_deleted(env):
 def test_apply_stops_when_object_changed(env):
     env.fake.objects["events"]["em"]["change"] = 99
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the user's edit
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "edit")
     git(env.repo, "push", "origin", "main")
     with pytest.raises(ToolError, match="Gramps changed since the preview: .*E0002.*genea analysis collect I1"):
@@ -255,6 +260,7 @@ def test_dry_run_posts_nothing(env):
 def test_event_already_citing_is_not_recorded(env):
     env.fake.objects["events"]["em"]["citation_list"] = ["cold"]
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "cited")
     git(env.repo, "push", "origin", "main")
     analysis = store.load(env.kb, NAME)
@@ -282,6 +288,7 @@ def test_old_scope_without_changes_refused(env):
 
 def _merge_to_main(env):
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "merge run")
     git(env.repo, "push", "origin", "main")
 
