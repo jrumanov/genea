@@ -95,7 +95,7 @@ def collect(ctx: typer.Context,
 
     kb = common.open_kb(ctx)
     try:
-        result = run.collect_step(kb, person, tree, grampscmds.TRANSPORT)
+        result = run.collect_step(kb, person, tree, grampscmds.TRANSPORT, grampscmds.RUNNER)
     except ToolError as exc:
         _fail(exc)
     for line in result.lines:
@@ -124,6 +124,21 @@ def reading(ctx: typer.Context, name: str,
             common.console.print(f"  {escape(error)}", highlight=False)
         raise typer.Exit(1)
     common.console.print(f"Stored readings/{job}.")
+
+
+@analysis_app.command()
+def reread(ctx: typer.Context, name: str,
+           target: str = typer.Argument(..., metavar="DOC_OR_JOB",
+                                        help="A job number like 001, or the document path from the job file")) -> None:
+    """After the document's .md was corrected: rebuild its job from the current .md and delete its reading; the next
+    `collect` asks for that reading again."""
+    kb = common.open_kb(ctx)
+    try:
+        job, deleted = run.reread(kb, name, target)
+    except ToolError as exc:
+        _fail(exc)
+    common.console.print(f"Rebuilt jobs/{job}" + (f" and deleted readings/{job}" if deleted else "")
+                         + "; run collect again and read it.", highlight=False)
 
 
 def _edit(ctx: typer.Context, fn, name: str, *args):

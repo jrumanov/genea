@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
+from dataclasses import dataclass, field
 
-from genea.gramps.client import GrampsClient
+from genea.gramps.local import TreeReader
 from genea.ingest.gedcom.dates import MONTHS
 
 # GEDCOM individual event tags -> Gramps EventType strings; EVEN has no fixed Gramps type, so it is written as
@@ -49,8 +51,34 @@ def _show_date(d: dict | None) -> str:
     return f"{word} {first}" if word else first
 
 
+def fold(text: str) -> str:
+    """Case- and accent-insensitive form of a place name."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return " ".join("".join(c for c in decomposed if not unicodedata.combining(c)).casefold().split())
+
+
+def place_names(place: dict) -> list[str]:
+    """Every name a Gramps place answers to: its profile name, title and own name."""
+    names = [(place.get("profile") or {}).get("name"), place.get("title"), (place.get("name") or {}).get("value")]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+@dataclass
+class PlaceMatch:
+    """How a place name from a document maps to the tree: one existing place, a new one, or several candidates."""
+    value: str
+    handle: str | None = None
+    title: str | None = None  # the matched place's name in Gramps
+    candidates: list[str] = field(default_factory=list)  # several places fit: nothing is guessed
+    suffix: bool = False  # found by the name ending " - <value>", not by an exact name
+
+    @property
+    def new(self) -> bool:
+        return self.handle is None and not self.candidates
+
+
 class Resolver:
-    def __init__(self, client: GrampsClient, document_source: str = "Genea"):
+    def __init__(self, client: TreeReader, document_source: str = "Genea"):
         self.client = client
         self.document_source = document_source
         self._places: list[dict] | None = None
@@ -59,7 +87,7 @@ class Resolver:
     @property
     def places(self) -> list[dict]:
         if self._places is None:
-            self._places = self.client.list_all("places", "handle,gramps_id,profile")
+            self._places = self.client.list_all("places", "handle,gramps_id,title,name,profile")
         return self._places
 
     @property
@@ -68,21 +96,34 @@ class Resolver:
             self._sources = self.client.list_all("sources", "handle,gramps_id,title")
         return self._sources
 
-    def _place_hits(self, value: str) -> list[dict]:
+    def match_place(self, value: str) -> PlaceMatch:
+        """A Gramps id, else an exact name/title, else a unique place named "... - <value>" (both with case and
+        accents ignored); several such places are candidates, none means a new place. A parent place "<value> -
+        ..." is never matched: "Olomouc" is not "Olomouc - Hodolany"."""
+        suffix = False
         if _PLACE_ID.match(value):
-            return [p for p in self.places if p.get("gramps_id") == value]
-        return [p for p in self.places if (p.get("profile") or {}).get("name") == value]
+            hits = [p for p in self.places if p.get("gramps_id") == value]
+        else:
+            key = fold(value)
+            hits = [p for p in self.places if any(fold(n) == key for n in place_names(p))]
+            if not hits:
+                suffix = True
+                hits = [p for p in self.places if any(fold(n).endswith(f" - {key}") for n in place_names(p))]
+        if len(hits) == 1:
+            return PlaceMatch(value, hits[0]["handle"], (place_names(hits[0]) or [value])[0], suffix=suffix)
+        return PlaceMatch(value, candidates=[f"{(place_names(p) or ['?'])[0]} ({p.get('gramps_id')})" for p in hits])
 
     def place_handle(self, value: str, creatable: bool = False) -> str | None:
-        """The handle of the place; None when `creatable` and a title matches no place."""
-        hits = self._place_hits(value)
-        if len(hits) > 1:
-            raise ValueError(f"place {value!r} is not unique in Gramps; give its Gramps id")
-        if not hits:
+        """The handle of the place; None when `creatable` and no place matches (see `match_place`)."""
+        m = self.match_place(value)
+        if m.candidates:
+            raise ValueError(f"place {value!r} is not unique in Gramps ({', '.join(m.candidates)}); "
+                             "give its Gramps id")
+        if m.handle is None:
             if creatable and not _PLACE_ID.match(value):
                 return None
             raise ValueError(f"place {value!r} not in Gramps; add it there or give its Gramps id")
-        return hits[0]["handle"]
+        return m.handle
 
     def source_handle(self, value: str) -> str:
         if _SOURCE_ID.match(value):

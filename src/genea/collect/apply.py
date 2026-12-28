@@ -8,6 +8,7 @@ appended to its citation_list. Every object that is updated is read again first,
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from genea.analysis.sourcenote import event_description
 from genea.collect.scope import TreeScope
 from genea.gramps.client import GrampsClient, GrampsError
 from genea.gramps.dates import to_gramps_date
+from genea.gramps.raw import RawError, to_raw
 from genea.gramps.resolve import TAG_TO_GRAMPS, Resolver
 from genea.gramps.snapshot import Exports, Runner, SnapshotError, default_runner, keep_main_head, matches_main, open_pr
 from genea.tools.base import ToolError
@@ -110,10 +112,17 @@ class _Plan:
         return kind, obj
 
     def changes(self) -> list[dict]:
-        out = [{"type": "add", "_class": obj["_class"], "handle": obj["handle"], "old": None, "new": obj}
-               for _, obj in self.adds]
-        out += [{"type": "update", "_class": CLASSES[kind], "handle": handle, "old": old, "new": new}
-                for (kind, handle), (old, new) in self.updates.items() if old != new]
+        """The payload of POST /api/transactions/: raw Gramps objects, `old` as the object is stored now."""
+        try:
+            out = [{"type": "add", "_class": obj["_class"], "handle": obj["handle"], "old": None,
+                    "new": to_raw(obj)} for _, obj in self.adds]
+            for (kind, handle), (old, new) in self.updates.items():
+                raw_old, raw_new = to_raw(old, CLASSES[kind]), to_raw(new, CLASSES[kind])
+                if raw_old != raw_new:
+                    out.append({"type": "update", "_class": CLASSES[kind], "handle": handle, "old": raw_old,
+                                "new": raw_new})
+        except RawError as exc:
+            raise ToolError(f"{_NOTHING}: {exc}") from exc
         return out
 
 
@@ -132,17 +141,29 @@ def _counts(proposals: list[Proposal], places: set[str]) -> dict[str, int]:
     return counts
 
 
-def _build(plan: _Plan, proposals: list[Proposal], resolver: Resolver, source: str) -> None:
+def _build(plan: _Plan, proposals: list[Proposal], source: str) -> None:
     unknown = [p.id for p in proposals if p.operation not in ("cite_event", "add_event", "add_note")]
     if unknown:
         raise ToolError(f"{_NOTHING}: {', '.join(unknown)} are not collect proposals.")
     places: dict[str, str | None] = {}
     for p in proposals:
         if p.operation == "add_event" and p.payload.get("place") and p.payload["place"] not in places:
-            try:
-                places[p.payload["place"]] = resolver.place_handle(p.payload["place"], creatable=True)
-            except ValueError as exc:
-                raise ToolError(f"{_NOTHING}: {p.id}: {exc}") from exc
+            name, match = p.payload["place"], p.payload.get("place_match")
+            if match is None:
+                raise ToolError(f"{_NOTHING}: {p.id} has no place match from the preview; run "
+                                f"`genea analysis collect {plan.person}` again.")
+            if match.get("candidates"):
+                raise ToolError(f"{_NOTHING}: {p.id}: place {name!r} matches several places in Gramps "
+                                f"({', '.join(match['candidates'])}); fix the place in Gramps or withdraw {p.id}.")
+            if match.get("handle"):  # the place the preview showed, never a new lookup
+                try:
+                    plan.client.get("places", match["handle"])
+                except GrampsError as exc:
+                    if "404" not in str(exc):
+                        raise ToolError(f"{_NOTHING}: place {match['handle']} could not be read: {exc}") from exc
+                    raise ToolError(f"Gramps changed since the preview: place {match.get('title') or name} is gone. "
+                                    f"Run `genea analysis collect {plan.person}` again.") from exc
+            places[name] = match.get("handle")
     reused = dict.fromkeys(p.payload["citation"] for p in proposals if p.operation in ("cite_event", "add_event")
                            and p.payload["citation"] != "new" and not p.payload["citation"].startswith("new:"))
     for handle in reused:  # the only handles written without having been read in this apply
@@ -229,7 +250,8 @@ def _body(analysis: Analysis, written: list[Proposal], tid: int) -> str:
 
 
 def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, run: Runner = default_runner,
-                  dry_run: bool = False) -> ApplyResult:
+                  dry_run: bool = False, dump: Path | None = None) -> ApplyResult:
+    """`dump` (dry runs too) writes the exact POST /api/transactions/ payload to that file."""
     analysis = store.load(ctx.kb, name)
     if analysis.kind != "collect":
         raise ToolError(f"{name} is not a collect run.")
@@ -258,10 +280,12 @@ def apply_collect(ctx, name: str, transport: httpx.BaseTransport | None = None, 
         except ValueError as exc:
             raise ToolError(f"{_NOTHING}: {exc}") from exc
         plan = _Plan(client, scope, analysis.person or scope.person.get("gramps_id", ""))
-        _build(plan, proposals, resolver, source)
+        _build(plan, proposals, source)
         changes = plan.changes()
         if not changes:
             raise ToolError(f"{_NOTHING}: the active proposals of {name} change nothing in the tree.")
+        if dump is not None:
+            dump.write_text(json.dumps(changes, ensure_ascii=False, indent=1), encoding="utf-8")
         if dry_run:
             return ApplyResult(written=[], stale={}, failed={}, pr=None,
                                message=f"Dry run: {len(changes)} changes in one transaction would be written "

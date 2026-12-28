@@ -286,3 +286,76 @@ def test_same_xml_ignores_export_date_in_header():
     # a real change in the tree still counts, and so does a different Gramps version
     assert not same_xml(gzip.compress(old), gzip.compress(new.replace(b"<people/>", b"<people><person/></people>")))
     assert not same_xml(gzip.compress(old), gzip.compress(new.replace(b'version="6.0.8"', b'version="6.1.0"')))
+
+
+def _origin_commit(repo, tmp_path, name="newer.txt"):
+    """A commit on origin/main made from a second clone."""
+    other = tmp_path / f"other-{name}"
+    subprocess.run(["git", "clone", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    git(other, "config", "user.name", "Test")
+    git(other, "config", "user.email", "t@example.com")
+    (other / name).write_text("x", encoding="utf-8")
+    git(other, "add", "-A")
+    git(other, "commit", "-m", "newer")
+    git(other, "push", "origin", "main")
+
+
+def test_pull_fast_forwards(repo, tmp_path):
+    _origin_commit(repo, tmp_path)
+    assert snapshot.pull_main(repo / "latest.ged") is None
+    assert (repo / "newer.txt").is_file()
+
+
+def test_pull_skips_other_branch(repo, tmp_path):
+    _origin_commit(repo, tmp_path)
+    git(repo, "checkout", "-b", "x")
+    warning = snapshot.pull_main(repo / "latest.ged")
+    assert "not on main" in warning and warning.startswith("could not pull (")
+    assert not (repo / "newer.txt").exists()
+
+
+def test_pull_skips_dirty(repo, tmp_path):
+    _origin_commit(repo, tmp_path)
+    (repo / "latest.ged").write_bytes(ged("dirty"))
+    warning = snapshot.pull_main(repo / "latest.ged")
+    assert "uncommitted changes" in warning
+    assert not (repo / "newer.txt").exists()
+
+
+def test_pull_fails_offline(repo, tmp_path):
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    head = git(repo, "rev-parse", "--short", "HEAD").strip()
+    warning = snapshot.pull_main(repo / "latest.ged")
+    assert warning.startswith("could not pull (") and warning.endswith(f"using the local copy as of {head}")
+
+
+def test_pull_not_a_repo(tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    warning = snapshot.pull_main(folder / "latest.ged")
+    assert "not inside a git repository" in warning and warning.endswith("using the local copy")
+
+
+def test_pull_diverged_makes_no_merge(repo, tmp_path):
+    _origin_commit(repo, tmp_path)
+    (repo / "local.txt").write_text("y", encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "local")
+    head = git(repo, "rev-parse", "HEAD").strip()
+    warning = snapshot.pull_main(repo / "latest.ged")
+    assert warning.startswith("could not pull (")
+    assert git(repo, "rev-parse", "HEAD").strip() == head
+
+
+def test_pull_never_prompts_for_credentials(repo):
+    seen = []
+
+    def runner(args, cwd):
+        seen.append(args)
+        return snapshot.default_runner(args, cwd)
+
+    snapshot.pull_main(repo / "latest.ged", runner)
+    pull = next(a for a in seen if "pull" in a)
+    assert pull[:1] == ["git"] and pull[-2:] == ["pull", "--ff-only"]
+    assert "credential.interactive=never" in pull and "core.askPass=" in pull
+    assert "http.lowSpeedTime=20" in pull

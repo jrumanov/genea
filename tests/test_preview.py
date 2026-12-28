@@ -19,22 +19,27 @@ def _group():
 def test_render_header_has_run_totals():
     lines = render_preview("analysis-1", [_group()]).splitlines()
     assert lines[0] == "# Genea preview: analysis-1"
-    assert lines[1] == "+1 events, +1 places, +2 citations, +2 notes, =1 reused, ~1 changes in 1 records"
+    assert lines[1] == ("+1 event, +1 place, +2 citations (on 3 events), +2 notes, ~1 change in 1 records")
 
 
 def test_render_nests_citations_and_link_notes_under_their_event():
     text = render_preview("a", [_group()])
-    assert "## PERSON Jan Weiss (I1): +1 events, +1 places, +2 citations, +2 notes, =1 reused, ~1 changes" in text
+    assert "## PERSON Jan Weiss (I1): +1 event, +1 place, +2 citations (on 3 events), +2 notes, ~1 change" in text
     assert ("- BIRT 1881 in Brno (P0) (in Gramps)\n"
             "  - + citation on EVENT BIRT: Genea: docs/matrika.md [p-1]\n"
-            "    - + note on CITATION: http://perlite.home/a / http://immich.home/b [p-1]\n") in text
+            "    - + note on CITATION: http://perlite.home/a [p-1]\n"
+            "        http://immich.home/b\n") in text
 
 
-def test_render_new_event_is_a_plus_row_with_its_place_row():
+def test_render_counts_existing_citation_reuse():
+    group = Group("PERSON", "I1", "J", [], [Item("reuse", "EVENT BIRT", "C7", "p-1", existing=True)])
+    assert "+0 citations (on 1 event), =1 existing citation reused" in render_preview("a", [group])
+
+
+def test_render_new_event_is_a_plus_row_carrying_its_place_flags():
     text = render_preview("a", [_group()])
-    assert ("- + CENS 1930, Nitra\n"
-            "  - + place on EVENT CENS: Nitra (new, will be created in Gramps) [p-2] "
-            "WARNING: similar place exists: Nitra (P7)\n") in text
+    assert "- + CENS 1930, Nitra WARNING: similar place exists: Nitra (P7)\n" in text
+    assert "place on EVENT CENS" not in text  # the label names the place; the item only counts it
 
 
 def test_render_owner_level_items_come_after_the_events():

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from genea.gramps.client import GrampsClient, GrampsError
+from genea.gramps.client import GrampsError
+from genea.gramps.local import TreeReader
 from genea.gramps.resolve import _show_date, _type
 
 
@@ -38,17 +39,17 @@ def date_text(gramps_date: dict | None) -> str:
     return text
 
 
-def _place(client: GrampsClient, handle: str) -> str:
+def _place(client: TreeReader, handle: str) -> str:
     if not handle:
         return ""
     try:
-        place, _ = client.get("places", handle)
+        place, _ = client.get("places", handle, profile=True)
     except GrampsError:
         return ""
     return (place.get("profile") or {}).get("name") or (place.get("name") or {}).get("value") or place.get("title", "")
 
 
-def _events(client: GrampsClient, owner: dict, prefix: str) -> list[ScopeEvent]:
+def _events(client: TreeReader, owner: dict, prefix: str) -> list[ScopeEvent]:
     out = []
     for ref in owner.get("event_ref_list") or []:
         ev, _ = client.get("events", ref["ref"])
@@ -58,7 +59,7 @@ def _events(client: GrampsClient, owner: dict, prefix: str) -> list[ScopeEvent]:
     return out
 
 
-def read_scope(client: GrampsClient, person_gid: str) -> TreeScope:
+def read_scope(client: TreeReader, person_gid: str) -> TreeScope:
     person = client.find_by_gramps_id("people", person_gid)
     if person is None:
         raise GrampsError(f"no person {person_gid} in the tree")

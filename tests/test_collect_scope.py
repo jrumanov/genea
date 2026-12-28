@@ -49,3 +49,14 @@ def test_scope_reads_dict_event_type(client):
     ev, _ = c.get("events", "eb")
     c.update("events", "eb", {**ev, "type": {"_class": "EventType", "string": "Birth"}}, c.get("events", "eb")[1])
     assert read_scope(c, "I1").events[0].type == "Birth"
+
+
+def test_scope_person_header_from_profile(client):
+    # the fake, like Gramps Web, leaves the profile out unless profile=self is asked for
+    person = read_scope(client, "I1").person
+    assert person["name"] == "Jan Weiss"
+
+
+def test_fake_leaves_profile_out_unless_asked(client):
+    assert "profile" not in client.get("people", "i1")[0]
+    assert client.get("people", "i1", profile=True)[0]["profile"]["name_given"] == "Jan"

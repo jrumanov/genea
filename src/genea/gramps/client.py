@@ -178,12 +178,13 @@ class GrampsClient:
         return {"tree": self._claims.get("tree", ""), "version": self._version,
                 "permissions": list(self._claims.get("permissions", []))}
 
-    def get(self, kind: str, handle: str) -> tuple[dict, str]:
-        resp = self._call("GET", f"/api/{kind}/{handle}")
+    def get(self, kind: str, handle: str, profile: bool = False) -> tuple[dict, str]:
+        """The object and its ETag; Gramps Web adds the `profile` (display names, dates) only when asked."""
+        resp = self._call("GET", f"/api/{kind}/{handle}", params={"profile": "self"} if profile else None)
         return self._json(resp, "GET", f"/api/{kind}/{handle}"), _plain_etag(resp.headers.get("ETag", ""))
 
     def find_by_gramps_id(self, kind: str, gramps_id: str) -> dict | None:
-        rows = self._call_json("GET", f"/api/{kind}/", params={"gramps_id": gramps_id})
+        rows = self._call_json("GET", f"/api/{kind}/", params={"gramps_id": gramps_id, "profile": "self"})
         return rows[0] if rows else None
 
     def list_all(self, kind: str, keys: str) -> list[dict]:
@@ -191,7 +192,8 @@ class GrampsClient:
         page = 1
         while True:
             rows = self._call_json("GET", f"/api/{kind}/",
-                                   params={"keys": keys, "page": page, "pagesize": PAGE_SIZE})
+                                   params={"keys": keys, "page": page, "pagesize": PAGE_SIZE,
+                                           **({"profile": "self"} if "profile" in keys.split(",") else {})})
             out.extend(rows)
             if len(rows) < PAGE_SIZE:
                 return out

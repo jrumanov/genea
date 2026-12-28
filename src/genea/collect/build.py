@@ -12,8 +12,9 @@ from genea.analysis.sourcenote import NOTE_FOOTER, note_text, strip_footer
 from genea.collect.reading import Reading
 from genea.collect.scope import ScopeEvent, TreeScope
 from genea.collect.select import SelectedDoc
-from genea.gramps.client import GrampsClient
+from genea.gramps.local import TreeReader
 from genea.gramps.dates import to_gramps_date
+from genea.gramps.resolve import Resolver
 from genea.links import CitationLinks
 from genea.tools.models import SourceRef
 
@@ -45,7 +46,7 @@ class ExistingCitations:
         self.by_url = by_url
 
     @classmethod
-    def from_tree(cls, client: GrampsClient) -> ExistingCitations:
+    def from_tree(cls, client: TreeReader) -> ExistingCitations:
         notes = {n["handle"]: (n.get("text") or {}).get("string", "")
                  for n in client.list_all("notes", "handle,text")}
         by_url: dict[str, tuple[str, str]] = {}
@@ -70,12 +71,18 @@ def _date_key(ev: ScopeEvent) -> tuple:
     return (0 if d[2] else 1, d[2], d[1], d[0])
 
 
-def _links_note(doc: SelectedDoc, links: CitationLinks) -> str | None:
-    lines = []
+def immich_links(doc: SelectedDoc, links: CitationLinks) -> list[tuple[str, str]]:
+    """(page label, Immich URL) of each page image of the document that Immich knows."""
+    out = []
     if links.s.immich_url_remote:
         for label, image in doc.images:
             if asset := links._asset(Path(image)):
-                lines.append(f"immich{label}: {links.s.immich_url_remote.rstrip('/')}/photos/{asset}")
+                out.append((label, f"{links.s.immich_url_remote.rstrip('/')}/photos/{asset}"))
+    return out
+
+
+def _links_note(doc: SelectedDoc, links: CitationLinks) -> str | None:
+    lines = [f"immich{label}: {url}" for label, url in immich_links(doc, links)]
     if doc.perlite:
         lines.append(f"perlite: {doc.perlite}")
     return note_text("\n".join(lines)) if lines else None
@@ -168,3 +175,12 @@ def build_proposals(scope: TreeScope, docs: list[SelectedDoc], readings: list[Re
     for i, p in enumerate(out, 1):
         p.id = f"p-{i}"
     return out
+
+
+def resolve_places(proposals: list[Proposal], resolver: Resolver) -> None:
+    """Record on each new event how its place maps to the tree, so the preview shows what apply will do."""
+    for p in proposals:
+        if p.operation == "add_event" and p.payload.get("place"):
+            m = resolver.match_place(p.payload["place"])
+            p.payload["place_match"] = {"handle": m.handle, "title": m.title, "candidates": m.candidates,
+                                     "suffix": m.suffix}

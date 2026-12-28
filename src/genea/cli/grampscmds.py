@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import NoReturn
 
@@ -127,7 +128,9 @@ def _collect_run(ctx: typer.Context, name: str) -> None:
 @analysis_app.command()
 def apply(ctx: typer.Context, name: str,
           dry_run: bool = typer.Option(False, "--dry-run", help="Show the preview and what would be written, and stop"),
-          yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation")) -> None:
+          yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation"),
+          dump: Path | None = typer.Option(None, "--dump-payload",
+                                           help="Write the POST /api/transactions/ payload to this JSON file")) -> None:
     """Write a collect run to Gramps Web as one transaction, re-export it and open one PR with the real export."""
     _collect_run(ctx, name)
     kb = common.open_kb(ctx)
@@ -135,7 +138,7 @@ def apply(ctx: typer.Context, name: str,
         common.console.print(escape(run.preview_text(kb, name)), highlight=False)
     except ToolError as exc:
         _fail(exc)
-    check = _with_kb(ctx, lambda tools: apply_collect(tools, name, TRANSPORT, RUNNER, dry_run=True))
+    check = _with_kb(ctx, lambda tools: apply_collect(tools, name, TRANSPORT, RUNNER, dry_run=True, dump=dump))
     common.console.print(escape(check.message), highlight=False)
     if dry_run:
         return

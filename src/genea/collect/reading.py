@@ -43,6 +43,12 @@ class Lead(BaseModel):
     fact: str
 
 
+class Doubt(BaseModel):
+    """Something uncertain about the transcription or reading itself (never a fact about the person): review only."""
+    page: str | None = None  # a page label of doc.images, or None for the whole document
+    text: str
+
+
 class Reading(BaseModel):
     doc: str
     proves: list[Proof]
@@ -50,6 +56,7 @@ class Reading(BaseModel):
     conflicts: list[ConflictOut]
     leads: list[Lead]
     todos: list[str]
+    doubts: list[Doubt] = []  # readings made before doubts existed have none
 
 
 def validate_reading(raw: str, job: Job) -> tuple[Reading | None, list[str]]:
@@ -84,4 +91,9 @@ def validate_reading(raw: str, job: Job) -> tuple[Reading | None, list[str]]:
                 to_gramps_date(n.date)
             except ValueError as e:
                 errors.append(f"new_events: bad GEDCOM date {n.date!r}: {e}")
+    pages = {label for label, _ in job.doc.get("images") or [] if label}
+    for d in reading.doubts:
+        if d.page is not None and d.page not in pages:
+            errors.append(f"doubts: page {d.page!r} is not a page of the document "
+                          f"({', '.join(sorted(pages)) or 'it has one page; use null'})")
     return (None, errors) if errors else (reading, [])

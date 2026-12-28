@@ -30,6 +30,11 @@ each spouse's run); children get their own runs only if the user asks.
      "Read the jobs, then run collect again." Note the run name it prints first (`<tree>-collect-<id>`).
    - Exit code 3: it lists the job files (`NNN.json`) that have no valid reading. Read them (step 2).
    - Exit code 0 with `# Genea preview:`: go to step 3.
+   - Collect reads the tree from the tree repo's `.gramps` copy (it pulls first; `could not pull (...)` is only a
+     warning), so the first run and the readings work offline. Only the step that builds the preview needs the Pi.
+     If it prints `Connect to the Pi (... unreachable), then run collect again.`, stop and ask the user to connect;
+     the readings are kept, so after they confirm, run collect again. If it says Gramps Web has changes that are not
+     in main, follow that message (snapshot PR, merge, `git pull`), then run collect again.
 2. For each listed job file, dispatch a reader subagent, **at most 4 in parallel**; start the next as one
    finishes. Give each reader the absolute path of its job file
    (`<kb>\.genea\analyses\<name>\jobs\NNN.json`) and the reading schema below, and ask it to return only the JSON.
@@ -39,9 +44,19 @@ each spouse's run); children get their own runs only if the user asks.
    Then run `genea analysis collect <person>` again (it may ask for more readings if the tree changed meanwhile).
 3. Show the printed preview to the user in the conversation, and say in one or two lines how many citations,
    new events and notes it holds and whether it lists problems. No per-document summaries, no commit questions.
+   The `## Reading doubts` section lists what the readers were unsure of in the transcriptions, with the Immich
+   link of each page; ask the user to check those pages. Doubts are review only: they are never written to Gramps.
+   `WARNING: place matched by name ending` means a new event uses an existing place whose name only ends with the
+   document's place; ask the user to confirm it.
 4. Apply the user's edits: `genea analysis withdraw <name> <proposal>` drops an item,
    `genea analysis kind <name> <proposal> todo|note` switches a note. Each prints the preview again; show it.
-5. Only when the user says it is ready: `genea analysis apply <name> --yes`. It refuses unless the tree repo is on
+5. When the user corrects a reading doubt after looking at the image, edit the document's .md transcription with
+   the correction (only the text the user corrected). Remove its "NOT REVIEWED" status only if the user says the
+   whole page is checked. Then run `genea analysis reread <name> <job number or doc path>`: it rebuilds that job
+   from the corrected .md and deletes its reading, so the next `genea analysis collect <person>` exits 3 for it;
+   dispatch a reader as in step 2 and continue the loop. The excluded-tag rule above still holds: never edit,
+   read or reread a document with one of those tags.
+6. Only when the user says it is ready: `genea analysis apply <name> --yes`. It refuses unless the tree repo is on
    a clean, current main and Gramps Web matches it (then run `genea snapshot <ged>`, ask the user to merge that PR
    and `git pull`, apply again). Report the PR link. Undo is `genea analysis undo <name>`, only when asked.
 
@@ -60,7 +75,8 @@ date and place). The reader reads only the job file and answers with exactly thi
                   "address": "<one line for RESI, or null>", "note": "<what the document says, in Slovak>"}],
   "conflicts": [{"key": "<event key>", "field": "date | place", "document_value": "<the document's value; a GEDCOM date for date>"}],
   "leads": [{"name": "<another person>", "id": "<their Gramps id if the document lists it, or null>", "fact": "<the fact, in Slovak>"}],
-  "todos": ["<missing or unclear information about the person, in Slovak>"]
+  "todos": ["<missing or unclear information about the person, in Slovak>"],
+  "doubts": [{"page": "<a page label from doc.images, like a1, or null for the whole document>", "text": "<what is uncertain in the transcription or reading, in Slovak>"}]
 }
 ```
 
@@ -69,6 +85,11 @@ Rules for the reader:
 - `conflicts`: an event of the scope where the document gives another date or place. Never also put it in `proves`.
 - `new_events`: only events of the person or of one of the listed spouse families that the scope lacks.
 - Facts about anyone else go into `leads`, never into `new_events`.
+- `todos`: only information about the person that is missing or unclear (these become TODO notes in Gramps).
+- `doubts`: anything uncertain about the transcription or reading itself, such as an unreviewed machine
+  transcription ("NOT REVIEWED"), unclear, damaged or pencilled handwriting, or a word that may be misread. Never a
+  fact about the person, and never also a `todos` line. `page` is a label from `doc.images`; use null when the doubt
+  is about the whole document or the document has one unlabelled page. Doubts are shown for review only.
 - All text is Slovak. Dates in GEDCOM form. Do not invent keys, owners or tags; use only what the job lists.
 - If the document does not concern the person after all (a namesake), answer with empty lists and one `todos`
   line saying why.

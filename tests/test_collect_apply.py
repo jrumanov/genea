@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from fixtures.fake_gramps import FakeGramps
+from fixtures.gramps_xml import to_gramps_xml
 
 from genea.analysis import store
 from genea.analysis.models import Analysis, Proposal, ScopeSpec
@@ -36,6 +37,8 @@ class _Exports(dict):
         self.fake = fake
 
     def get(self, key, default=None):
+        if key == "gramps":
+            return to_gramps_xml(self.fake.objects)
         if key != "ged":
             return b"<database/>"
         lines = ["0 HEAD", "1 SOUR GENEA_TEST"]
@@ -91,7 +94,8 @@ def _proposals():
                                  "page": "old", "note": None}),
         _p("p-4", "add_event", {"owner": "person", "tag": "RESI", "date": "1900", "place": "Košice",
                                 "address": "Hlavná 1", "note": "Býval tam.", "doc": DOC, "citation": f"new:{DOC}",
-                                "page": "Krst", "note_links": None}),
+                                "page": "Krst", "note_links": None,
+                                "place_match": {"handle": None, "title": None, "candidates": []}}),
         _p("p-5", "add_note", {"text": "TODO: find the death", "kind": "todo"}),
         _p("p-6", "add_note", {"text": "withdrawn text", "kind": "note"}, status="withdrawn"),
     ]
@@ -110,7 +114,7 @@ def env(tmp_path, monkeypatch):
     git(work, "config", "core.autocrlf", "false")
     fake = _fake()
     (work / "tree.ged").write_bytes(fake.exports.get("ged"))
-    (work / "tree.gramps").write_bytes(b"<database/>")
+    (work / "tree.gramps").write_bytes(fake.exports.get("gramps"))
     git(work, "add", "-A")
     git(work, "commit", "-m", "init")
     git(work, "remote", "add", "origin", str(origin))
@@ -201,6 +205,7 @@ def test_reused_citation_only_added_to_event_list(env):
 def test_apply_refuses_when_reused_citation_deleted(env):
     del env.fake.objects["citations"]["cold"]
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the deletion
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "delete citation")
     git(env.repo, "push", "origin", "main")
     with pytest.raises(ToolError, match="Gramps changed since the preview: citation cold.*genea analysis collect I1"):
@@ -211,6 +216,7 @@ def test_apply_refuses_when_reused_citation_deleted(env):
 def test_apply_stops_when_object_changed(env):
     env.fake.objects["events"]["em"]["change"] = 99
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))  # main has the user's edit
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "edit")
     git(env.repo, "push", "origin", "main")
     with pytest.raises(ToolError, match="Gramps changed since the preview: .*E0002.*genea analysis collect I1"):
@@ -254,6 +260,7 @@ def test_dry_run_posts_nothing(env):
 def test_event_already_citing_is_not_recorded(env):
     env.fake.objects["events"]["em"]["citation_list"] = ["cold"]
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "cited")
     git(env.repo, "push", "origin", "main")
     analysis = store.load(env.kb, NAME)
@@ -281,6 +288,7 @@ def test_old_scope_without_changes_refused(env):
 
 def _merge_to_main(env):
     (env.repo / "tree.ged").write_bytes(env.fake.exports.get("ged"))
+    (env.repo / "tree.gramps").write_bytes(env.fake.exports.get("gramps"))
     git(env.repo, "commit", "-am", "merge run")
     git(env.repo, "push", "origin", "main")
 
@@ -329,3 +337,85 @@ def test_undo_run_without_transaction_refused(env):
     with pytest.raises(ToolError, match="not written"):
         _undo(env)
     assert env.fake.undone == []
+
+
+def _hodolany(env, *names):
+    for n, name in enumerate(names, 50):
+        env.fake.add("places", {"handle": f"ph{n}", "gramps_id": f"P00{n}", "title": name,
+                                "name": {"_class": "PlaceName", "value": name}, "profile": {"name": name}})
+    _merge_to_main(env)  # the places are in main too
+    if len(names) == 1:  # what the preview stored (see resolve_places)
+        match = {"handle": "ph50", "title": names[0], "candidates": [], "suffix": True}
+    else:
+        match = {"handle": None, "title": None, "candidates": [f"{x} (P00{n})" for n, x in enumerate(names, 50)]}
+    analysis = store.load(env.kb, NAME)
+    for p in analysis.proposals:
+        if p.operation == "add_event":
+            p.payload["place"] = "Hodolany"
+            p.payload["place_match"] = match
+    store.save(env.kb, analysis)
+
+
+def test_apply_uses_existing_place_with_longer_name(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    before = set(env.fake.objects["places"])
+    _apply(env)
+    o = env.fake.objects
+    assert set(o["places"]) == before  # no duplicate place
+    person = o["people"]["i1"]
+    assert o["events"][person["event_ref_list"][1]["ref"]]["place"] == "ph50"
+
+
+def test_apply_refuses_place_matching_several(env):
+    _hodolany(env, "Olomouc - Hodolany", "Prostějov - Hodolany")
+    with pytest.raises(ToolError, match="several places"):
+        _apply(env)
+    assert len(env.fake.history) == 0
+
+
+def test_apply_uses_the_stored_place_not_a_new_lookup(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    env.fake.add("places", {"handle": "phx", "gramps_id": "P0099", "title": "Hodolany",
+                            "name": {"_class": "PlaceName", "value": "Hodolany"}, "profile": {"name": "Hodolany"}})
+    _merge_to_main(env)  # an exact match now exists, but the preview showed ph50
+    _apply(env)
+    o = env.fake.objects
+    assert o["events"][o["people"]["i1"]["event_ref_list"][1]["ref"]]["place"] == "ph50"
+
+
+def test_apply_refuses_when_stored_place_is_gone(env):
+    _hodolany(env, "Olomouc - Hodolany")
+    del env.fake.objects["places"]["ph50"]
+    _merge_to_main(env)
+    with pytest.raises(ToolError, match="Gramps changed since the preview"):
+        _apply(env)
+    assert len(env.fake.history) == 0
+
+
+def test_transaction_payload_is_raw_gramps(env):
+    # gramps-webapi builds `new` straight from raw Gramps JSON and diffs `old` against the stored raw object
+    _apply(env)
+    payload = env.fake.posted[-1]
+    event = next(c["new"] for c in payload if c["_class"] == "Event" and c["type"] == "add")
+    person = next(c for c in payload if c["_class"] == "Person")
+    assert event["type"] == {"_class": "EventType", "value": 42, "string": ""}  # Residence
+    assert person["new"]["event_ref_list"][-1]["role"] == {"_class": "EventRoleType", "value": 1, "string": ""}
+    assert person["old"]["event_ref_list"][0]["role"]["_class"] == "EventRoleType"
+    assert all(c["new"]["_class"] == c["_class"] for c in payload)
+    note = next(c["new"] for c in payload if c["_class"] == "Note")
+    assert note["type"] == {"_class": "NoteType", "value": 1, "string": ""}
+
+
+def test_fake_refuses_simplified_objects(env):
+    from genea.gramps.client import open_client
+    with open_client(env.kb, GED, env.fake.transport) as client:
+        old, _ = client.get("events", "eb")
+        bad_new = [{"type": "add", "_class": "Event", "handle": "x1", "old": None,
+                    "new": {"_class": "Event", "handle": "x1", "gramps_id": "E9", "type": "Baptism"}}]
+        with pytest.raises(Exception, match="500"):
+            client.post_transaction(bad_new)
+        bad_old = [{"type": "update", "_class": "Event", "handle": "eb", "old": old,
+                    "new": {**old, "_class": "Event", "description": "x"}}]
+        with pytest.raises(Exception, match="400"):
+            client.post_transaction(bad_old)
+    assert len(env.fake.history) == 0

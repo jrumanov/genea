@@ -48,6 +48,42 @@ def repo_of(ged_path: Path, run: Runner = default_runner) -> Path:
     return Path(done.stdout.strip())
 
 
+# offline collect must not sit on a credential prompt or a stalled connection
+_NO_WAIT = ["-c", "credential.interactive=never", "-c", "core.askPass=", "-c", "http.lowSpeedLimit=1000",
+            "-c", "http.lowSpeedTime=20"]
+
+
+def pull_main(ged_path: Path, run: Runner = default_runner) -> str | None:
+    """`git pull --ff-only` in the tree's repo when it is on a clean main; None when that worked, else a warning.
+
+    Never raises: collect goes on with the file as it is on disk.
+    """
+    try:
+        repo = repo_of(ged_path, run)
+    except SnapshotError as exc:
+        return f"could not pull ({exc}); using the local copy"
+
+    def reason() -> str | None:
+        try:
+            if _ok(run, ["git", "branch", "--show-current"], repo).strip() != "main":
+                return "the tree repo is not on main"
+            if _ok(run, ["git", "status", "--porcelain"], repo).strip():
+                return "the tree repo has uncommitted changes"
+            _ok(run, ["git", *_NO_WAIT, "pull", "--ff-only"], repo)
+        except SnapshotError as exc:
+            return (str(exc).splitlines() or ["git pull failed"])[0]
+        return None
+
+    why = reason()
+    if why is None:
+        return None
+    try:
+        head = _ok(run, ["git", "rev-parse", "--short", "HEAD"], repo).strip()
+    except SnapshotError:
+        return f"could not pull ({why}); using the local copy"
+    return f"could not pull ({why}); using the local copy as of {head}"
+
+
 def check_repo(repo: Path, run: Runner = default_runner) -> None:
     if _ok(run, ["git", "branch", "--show-current"], repo).strip() != "main":
         raise SnapshotError("the tree repo is not on main: run `git checkout main`")
