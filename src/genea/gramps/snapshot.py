@@ -48,6 +48,11 @@ def repo_of(ged_path: Path, run: Runner = default_runner) -> Path:
     return Path(done.stdout.strip())
 
 
+# offline collect must not sit on a credential prompt or a stalled connection
+_NO_WAIT = ["-c", "credential.interactive=never", "-c", "core.askPass=", "-c", "http.lowSpeedLimit=1000",
+            "-c", "http.lowSpeedTime=20"]
+
+
 def pull_main(ged_path: Path, run: Runner = default_runner) -> str | None:
     """`git pull --ff-only` in the tree's repo when it is on a clean main; None when that worked, else a warning.
 
@@ -64,7 +69,7 @@ def pull_main(ged_path: Path, run: Runner = default_runner) -> str | None:
                 return "the tree repo is not on main"
             if _ok(run, ["git", "status", "--porcelain"], repo).strip():
                 return "the tree repo has uncommitted changes"
-            _ok(run, ["git", "pull", "--ff-only"], repo)
+            _ok(run, ["git", *_NO_WAIT, "pull", "--ff-only"], repo)
         except SnapshotError as exc:
             return (str(exc).splitlines() or ["git pull failed"])[0]
         return None

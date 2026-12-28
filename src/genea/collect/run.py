@@ -193,6 +193,10 @@ def collect_step(kb: KnowledgeBase, person: str, ged_file: str | None,
     """One step. The tree always comes from the tree repo's .gramps file (pulled first when possible); only the
     build step needs the Pi: Gramps Web in step with the repo, Immich and Perlite answering."""
     ged_file, gid = parse_person(kb, person, ged_file)
+    if not kb.settings.gramps_web_xml_snapshot:
+        raise ToolError("collect reads the tree repo's .gramps copy, which is only kept up to date with "
+                        "gramps_web_xml_snapshot = true; set it in the KB config, run `genea snapshot "
+                        f"{ged_file}`, merge that PR, `git pull`, then run collect again.")
     name = run_name(kb, ged_file, gid)
     folder = store.analysis_dir(kb, name)
     warning = pull_main(kb.resolve_inside(ged_file), run)

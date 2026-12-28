@@ -345,3 +345,17 @@ def test_pull_diverged_makes_no_merge(repo, tmp_path):
     warning = snapshot.pull_main(repo / "latest.ged")
     assert warning.startswith("could not pull (")
     assert git(repo, "rev-parse", "HEAD").strip() == head
+
+
+def test_pull_never_prompts_for_credentials(repo):
+    seen = []
+
+    def runner(args, cwd):
+        seen.append(args)
+        return snapshot.default_runner(args, cwd)
+
+    snapshot.pull_main(repo / "latest.ged", runner)
+    pull = next(a for a in seen if "pull" in a)
+    assert pull[:1] == ["git"] and pull[-2:] == ["pull", "--ff-only"]
+    assert "credential.interactive=never" in pull and "core.askPass=" in pull
+    assert "http.lowSpeedTime=20" in pull

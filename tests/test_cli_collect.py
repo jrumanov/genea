@@ -223,3 +223,12 @@ def test_pull_brings_tree_change_marks_stale(cli, env, tmp_path):  # noqa: F811
     assert result.exit_code == 3, result.output
     assert "The tree changed since 1 reading(s)" in result.output
     assert not (store.analysis_dir(env.kb, RUN) / "readings" / "001.json").exists()
+
+
+def test_collect_refuses_without_xml_snapshots(cli, env):  # noqa: F811
+    cfg = env.kb.root / ".genea" / "config.toml"
+    cfg.write_text("gramps_web_xml_snapshot = false\n" + cfg.read_text(encoding="utf-8"), encoding="utf-8")
+    result = cli("analysis", "collect", "I1")
+    assert result.exit_code == 1
+    assert "gramps_web_xml_snapshot" in result.output
+    assert not (env.kb.root / ".genea" / "analyses" / RUN / "documents.json").exists()
